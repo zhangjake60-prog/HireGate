@@ -1,0 +1,292 @@
+{
+  "schema_version": "1.0",
+  "profile_version": "v1.0-20261219",
+  "updated_at": "2026-12-19",
+  "note": "仅包含本人核实的客观事实与求职硬边界，与评分规则物理分离。系统引用本档案时，严禁超出 level 允许范围或触碰 forbidden_claims。",
+  "level_definitions": {
+    "L0": "未接触或明确不具备（禁止宣称满足）",
+    "L1": "了解基本概念（仅能表述为理解原理/概念）",
+    "L2": "完成学习与基础练习，或仅通过 AI 代写完成实操（禁止宣称独立手写或独立运维排障）",
+    "L3": "实际参与真实项目或业务流程执行",
+    "L4": "独立完成端到端交付并上线运行（产品/架构/规则/上线验收由本人主导）",
+    "L5": "具备规模化线上运行数据与可验证商业成果"
+  },
+  "owner_hard_constraints": {
+    "target_cities": [
+      "杭州"
+    ],
+    "student_status": "已毕业（非在校生）",
+    "education": {
+      "degree": "本科",
+      "major": "服装与服饰设计",
+      "school_type": "非计算机科班"
+    },
+    "work_history_summary": [
+      {
+        "period": "2024.07-2025.07",
+        "role": "服装版师",
+        "org_type": "上海某国有外贸服装企业",
+        "months": 12
+      },
+      {
+        "period": "2026.04-2026.07",
+        "role": "物料跟单",
+        "org_type": "上海某国有外贸服装企业",
+        "months": 3
+      },
+      {
+        "period": "2026.09-至今",
+        "role": "全职 AI 产品与工程独立开发（转型期）",
+        "org_type": "独立项目（knowmate / HireGate）",
+        "months": 3
+      }
+    ],
+    "formal_work_months_approx": 15,
+    "salary_floor_cny_monthly": {
+      "entry_acceptable_min": 12000,
+      "entry_acceptable_max": 15000,
+      "note": "只要是真做 AI 应用 / 工作流 / FDE 的正经团队，12k-15k 愿意先入行；更优薪资同样欢迎。"
+    },
+    "target_tracks": [
+      "赛道A: AI 解决方案 / 工作流实施 / 应用型 FDE",
+      "赛道B: Agent 应用工程师 / AI 应用开发（认可 AI-native 交付）"
+    ],
+    "hard_exclusions": [
+      "纯销售 / 电话销售 / 渠道招商",
+      "无薪实习 / 仅限在校生实习",
+      "纯底层 C++ 开发",
+      "模型预训练 / 微调 / 纯算法研发（强深度学习框架研发）"
+    ]
+  },
+  "evidence_items": [
+    {
+      "evidence_id": "EV-01",
+      "category": "产品与端到端交付",
+      "skill_name": "AI 应用 0-1 规划与商业闭环上线",
+      "level": "L4",
+      "execution_mode": "human_led_product_and_delivery",
+      "canonical_statement": "3个月内以独立负责人身份完成高考全科 AI 批改与学情诊断平台 knowmate 从需求定义、交互体验打磨、多模态批改上线到微信支付与账单流水页的端到端交付；已在真实学生理科六科月考试卷上跑通数十次偏差校准，有2名真实学生深度体验（1名反馈分析准确）并产生少量真实新用户付费订单（尚未推广）。",
+      "project_or_org": "knowmate（独立项目）",
+      "my_role": "产品规划、业务边界决策、交互验收、测试与上线决策负责人",
+      "ai_boundary": "前后端、数据库与部署脚本代码由 AI 辅助生成；需求取舍、页面细节体验与真实考卷验收由本人独立完成。",
+      "verifiable_artifacts": [
+        "线上演示环境（knowmate.com）与演示录屏",
+        "真实学生理科六科月考测试与校考分差记录",
+        "微信支付与账单流水页实证"
+      ],
+      "forbidden_claims": [
+        "具备大规模 C 端商业化运营经验",
+        "拥有数千日活或大规模并发线上验证",
+        "已完成教育类交互网站公安联网备案"
+      ]
+    },
+    {
+      "evidence_id": "EV-02",
+      "category": "AI 工程架构与治理",
+      "skill_name": "LLM 生产管线设计、成本优化与防幻觉规则治理",
+      "level": "L4",
+      "execution_mode": "human_arch_decision_ai_coding",
+      "canonical_statement": "在 knowmate 中主导设计“本地 RapidOCR 前置预处理 + 视觉读图 + 纯文本推理（DeepSeek 4.1 Flash）”四阶段视文解耦异步管线、7视觉+4文本多模型限流熔断接力池、Pydantic 硬校验与九科物理隔离阅卷规则，将英语67题全卷端到端处理耗时由348秒压缩至约208秒（提速约40%）。",
+      "project_or_org": "knowmate（独立项目）",
+      "my_role": "管线拆解、视文分离降本策略、确定性阅卷硬规则拍板",
+      "ai_boundary": "边界切分、成本优化与规则定义由本人决策，具体 Python 实现代码由 AI 协同编写。",
+      "verifiable_artifacts": [
+        "knowmate 管线架构文档与代码仓库",
+        "348s -> 208s 端到端耗时对比记录"
+      ],
+      "forbidden_claims": [
+        "从零手写底层推理引擎或大模型微调",
+        "独立手写全部高并发异步框架源码"
+      ]
+    },
+    {
+      "evidence_id": "EV-03",
+      "category": "测试、评测与质量验收",
+      "skill_name": "真实脏数据坏例发现与自动化回归体系建设",
+      "level": "L4",
+      "execution_mode": "human_qa_definition_ai_test_coding",
+      "canonical_statement": "在真实理科六科及英语月考测试中发现分数漂移、反序上传答题卡涂卡归零、跨页无题号续写串页等脏数据故障，推动落地全链路 temperature=0、红笔分冲突护栏、逻辑页序重排算法与跨页防丢护栏，并围绕真实故障沉淀 472 条 pytest 自动化回归用例（英语单选对齐基准，整卷 86.5 分贴近校考 82 分）。",
+      "project_or_org": "knowmate（独立项目）",
+      "my_role": "坏例发现、业务归因方向把控、验收标准定义",
+      "ai_boundary": "业务异常识别与验收标准由本人主导；报错日志初读与 pytest 测试脚本编写由 AI 协助完成。",
+      "verifiable_artifacts": [
+        "472 条 pytest 回归测试套件",
+        "真实月考试卷与校考基准分差对照记录"
+      ],
+      "forbidden_claims": [
+        "完全脱离 AI 独立完成复杂底层日志深度定位（正在通过 HireGate 专项补齐）"
+      ]
+    },
+    {
+      "evidence_id": "EV-04",
+      "category": "AI 协同研发",
+      "skill_name": "AI-Native 多模型协同开发与 Agent Skills 规范沉淀",
+      "level": "L4",
+      "execution_mode": "human_led",
+      "canonical_statement": "具备多模型（Gemini / Codex / Claude / Grok）分工协同开发与交叉评审实践，独立编写并复用 3 套结构化 Agent Skills（架构核验与 Codex 派活、多模型额度路由、域名与 HTTPS 实操），用于约束编程 Agent 范围越界与验收质量。",
+      "project_or_org": "个人 AI 研发工作流",
+      "my_role": "规则提炼、任务拆解、多模型评审与验收标准制定",
+      "ai_boundary": "工作流设计与规范沉淀由本人主导完成。",
+      "verifiable_artifacts": [
+        "3 套可复用 Agent Skills 定义文件",
+        "HireGate 10 仓库源码调研与架构评审协同记录"
+      ],
+      "forbidden_claims": [
+        "带过大型软件研发团队"
+      ]
+    },
+    {
+      "evidence_id": "EV-05",
+      "category": "部署与运维",
+      "skill_name": "云服务器部署、Nginx 反向代理与 HTTPS 上线协同",
+      "level": "L2",
+      "execution_mode": "ai_directed_execution",
+      "canonical_statement": "具备线上部署与安全加固意识，在腾讯云 2核4G Linux 服务器上驱动 AI 协助完成了域名解析、Nginx 反向代理与默认兜底、Certbot 免费 HTTPS 证书签发与自动续期及发布上线，但具体配置代码与排障命令目前主要依赖 AI 生成与解读。",
+      "project_or_org": "knowmate（独立项目）",
+      "my_role": "明确安全与部署目标、驱动 AI 执行并验收线上小绿锁与可访问性",
+      "ai_boundary": "Linux 命令、Nginx 配置与报错排查由 AI 编写和分析；本人尚未养成独立不靠 AI 查日志的习惯。",
+      "verifiable_artifacts": [
+        "线上 HTTPS 可访问站点与部署 Skill 沉淀"
+      ],
+      "forbidden_claims": [
+        "独立手写并调优生产级 Nginx/Linux 运维配置",
+        "具备独立线上高并发运维排障经验",
+        "熟练掌握 Kubernetes (K8s) 集群运维"
+      ]
+    },
+    {
+      "evidence_id": "EV-06",
+      "category": "编程语言与数据库基础",
+      "skill_name": "Python / FastAPI / 前端（React/TS）/ MySQL 基础理解与 AI-Native 交付",
+      "level": "L2",
+      "execution_mode": "course_practice_and_ai_native_delivery",
+      "canonical_statement": "系统学习过 Python、前后端及数据库网课并做过基础练习，理解接口、数据结构与数据库表关系；在真实项目中采用 AI-native 方式由 AI 编写业务代码与辅助排错，本人负责业务行为验收与整体推进，不以纯手写代码或手读底层报错为主。",
+      "project_or_org": "网课基础实操 + knowmate",
+      "my_role": "学习基础原理、驱动 AI 开发并验收功能是否符合预期",
+      "ai_boundary": "具体编码与报错代码定位高度依赖 AI；个人手写速度与质量远不及 AI，当前重点补齐独立看日志、查数据与改基础逻辑的能力。",
+      "verifiable_artifacts": [
+        "knowmate 完整运行仓库（需诚实说明 AI 协同编写比例）"
+      ],
+      "forbidden_claims": [
+        "熟练手写生产级 Python/FastAPI/React 代码",
+        "独立进行 MySQL 高并发调优与复杂 SQL 性能优化",
+        "具备传统后端工程师独立手写与底层排障年限"
+      ]
+    },
+    {
+      "evidence_id": "EV-07",
+      "category": "业务理解与供应链协作",
+      "skill_name": "实体制造与外贸单证业务流程协作",
+      "level": "L3",
+      "execution_mode": "human_led_work_experience",
+      "canonical_statement": "在上海某国有外贸服装企业先后担任服装版师（2024.07-2025.07，12个月，负责 CAD 纸样设计与实样试制及大货协同）与物料跟单（2026.04-2026.07，约3个月，负责色卡送检、产前样核算、采购单核对、Sending List/PI/SC 单证制作及 OFU 邮件进度追踪），具备一线跨部门协同与高频手工核对痛点体感。",
+      "project_or_org": "上海某国有外贸服装企业",
+      "my_role": "版师与外贸物料跟单执行人员",
+      "ai_boundary": "100% 真实一线职场经历，无 AI 替代。",
+      "verifiable_artifacts": [
+        "真实履历与一线外贸单证/供应链流程业务理解"
+      ],
+      "forbidden_claims": [
+        "具备多年外贸业务或供应链管理专家经验",
+        "具备 ToB 企业客户现场驻场交付或大型 ERP 实施经验"
+      ]
+    },
+    {
+      "evidence_id": "EV-08",
+      "category": "容器化部署（9天补齐项）",
+      "skill_name": "Docker / Docker Compose 自托管与容器日志排障",
+      "level": "L1",
+      "target_level_after_hiregate": "L3",
+      "execution_mode": "concept_only_pending_practice",
+      "canonical_statement": "已理解镜像、容器、端口映射、持久卷与 docker-compose 的核心概念，尚未在本机完成安装部署与独立看容器日志排障（计划在 HireGate Day 1-2 实战补齐至 L3）。",
+      "project_or_org": "HireGate（计划中）",
+      "my_role": "待实战补齐",
+      "ai_boundary": "当前无实操证据。",
+      "verifiable_artifacts": [],
+      "forbidden_claims": [
+        "具备 Docker 生产环境部署与排障经验（完成 Day 1-2 实战前禁止宣称）"
+      ]
+    },
+    {
+      "evidence_id": "EV-09",
+      "category": "可视化工作流与企业生态（9天补齐项）",
+      "skill_name": "n8n 自动化编排与飞书自建应用机器人/多维表格",
+      "level": "L0",
+      "target_level_after_hiregate": "L3",
+      "execution_mode": "not_started_pending_hiregate",
+      "canonical_statement": "目前尚未亲手搭建过 n8n 工作流、飞书自建应用长连接回调或多维表格自动化同步（计划在 HireGate Day 1-5 实战补齐至 L3-L4）。",
+      "project_or_org": "HireGate（计划中）",
+      "my_role": "待实战补齐",
+      "ai_boundary": "当前无实操证据。",
+      "verifiable_artifacts": [],
+      "forbidden_claims": [
+        "已有 n8n 与飞书多维表格/机器人审批落地经验（完成 Day 5 前禁止宣称）"
+      ]
+    },
+    {
+      "evidence_id": "EV-10",
+      "category": "RAG 检索与评测（9天补齐项）",
+      "skill_name": "Dify 知识库、混合检索、Rerank 与阈值拒答评测",
+      "level": "L1",
+      "target_level_after_hiregate": "L3",
+      "execution_mode": "concept_only_pending_hiregate",
+      "canonical_statement": "已理解 RAG 切片、混合检索、重排、相关性阈值拒答及幻觉四分类原理，尚未亲手在 Dify 中完成参数调优与对照评测（计划在 HireGate Day 6 实战补齐至 L3）。",
+      "project_or_org": "HireGate（计划中）",
+      "my_role": "待实战补齐",
+      "ai_boundary": "当前无实操证据。",
+      "verifiable_artifacts": [],
+      "forbidden_claims": [
+        "具备生产级 Dify RAG 调优与评测落地经验（完成 Day 6 前禁止宣称）"
+      ]
+    },
+    {
+      "evidence_id": "EV-11",
+      "category": "Agent 协议与权限（9天补齐项）",
+      "skill_name": "MCP Server（FastMCP）开发、权限隔离与断点续跑",
+      "level": "L1",
+      "target_level_after_hiregate": "L3",
+      "execution_mode": "concept_only_pending_hiregate",
+      "canonical_statement": "已理解 MCP 的 Host/Client/Server 角色、检索前权限过滤与无状态长任务断点续跑原理，尚未亲手开发并接入客户端实测（计划在 HireGate Day 7 实战补齐至 L3）。",
+      "project_or_org": "HireGate（计划中）",
+      "my_role": "待实战补齐",
+      "ai_boundary": "当前无实操证据。",
+      "verifiable_artifacts": [],
+      "forbidden_claims": [
+        "开发过生产级 MCP Server（完成 Day 7 前禁止宣称）"
+      ]
+    },
+    {
+      "evidence_id": "EV-12",
+      "category": "低代码机器人（9天补齐项）",
+      "skill_name": "Coze（扣子）工作流与三平台选型对照",
+      "level": "L0",
+      "target_level_after_hiregate": "L2",
+      "execution_mode": "not_started_pending_hiregate",
+      "canonical_statement": "尚未实操过 Coze 平台，计划在 HireGate Day 7 余量时间内用约 2 小时完成轻体验并与 n8n/Dify 做选型对照。",
+      "project_or_org": "HireGate（计划中）",
+      "my_role": "待实战补齐",
+      "ai_boundary": "当前无实操证据。",
+      "verifiable_artifacts": [],
+      "forbidden_claims": [
+        "精通 Coze 商业化机器人开发"
+      ]
+    },
+    {
+      "evidence_id": "EV-99",
+      "category": "明确不具备项（硬反例防线）",
+      "skill_name": "深度学习框架 / 模型预训练微调 / 底层 C++ / Kubernetes",
+      "level": "L0",
+      "target_level_after_hiregate": "L0",
+      "execution_mode": "explicit_non_capability",
+      "canonical_statement": "不具备 PyTorch/TensorFlow 深度学习算法开发、大模型预训练与微调、底层 C++ 研发或 Kubernetes 生产集群运维能力，且不在当前求职补齐范围内。",
+      "project_or_org": "无",
+      "my_role": "无",
+      "ai_boundary": "不适用",
+      "verifiable_artifacts": [],
+      "forbidden_claims": [
+        "熟悉深度学习算法训练或模型微调",
+        "具备 C++ 或 K8s 生产经验"
+      ]
+    }
+  ]
+}
