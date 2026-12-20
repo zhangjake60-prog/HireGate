@@ -95,5 +95,15 @@ def build_api(store: Store, token: str) -> FastAPI:
             raise HTTPException(409, "发卡记录已处理或不存在")
         return {"ok": True}
 
+    @api.post("/internal/table-writes/claim", include_in_schema=False)
+    def claim_table_write():
+        return store.take_table_write()
+
+    @api.post("/internal/table-writes/{key}/receipt", include_in_schema=False)
+    def table_write_receipt(key: str, data: Receipt):
+        if not store.table_write_receipt(key, data.status, data.remote_id):
+            raise HTTPException(409, "写表记录已处理或不存在")
+        return {"ok": True}
+
     app.include_router(api)
     return app

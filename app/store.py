@@ -8,7 +8,7 @@ from time import time
 from uuid import uuid4
 
 from .evaluations import claim, freeze, record_result
-from .jobs import Submission, identify
+from .jobs import Submission, identify, job_summary
 
 OWNER = "owner"
 ENV = "local"
@@ -140,7 +140,17 @@ class Store:
                        (approval_id, decision_round, open_id, decision, now))
             db.execute("""INSERT INTO outbox(approval_id,kind,client_token,status)
                           VALUES (?,'write_table',?,'QUEUED')""", (approval_id, str(uuid4())))
-            return {"job_id": row["job_id"], "decision": decision, "decision_round": decision_round}
+            job_row = db.execute(
+                "SELECT company,title,location,jd_text FROM jobs WHERE job_id=?", (row["job_id"],)
+            ).fetchone()
+            summary = job_summary(job_row["company"], job_row["title"], job_row["location"], job_row["jd_text"])
+            return {
+                "job_id": row["job_id"],
+                "decision": decision,
+                "decision_round": decision_round,
+                "decided_at": now,
+                "summary": summary,
+            }
 
     def take_card(self):
         with self.transaction(write=True) as db:
@@ -151,8 +161,10 @@ class Store:
             db.execute("""UPDATE outbox SET status='CANCELLED' WHERE kind='card' AND status='QUEUED'
                           AND approval_id IN (SELECT approval_id FROM approvals
                                               WHERE status!='pending' OR expires_at<=?)""", (now,))
-            row = db.execute("""SELECT o.uuid,o.recipient,a.approval_id,a.job_id,a.decision_round
+            row = db.execute("""SELECT o.uuid,o.recipient,a.approval_id,a.job_id,a.decision_round,
+                                       j.company,j.title,j.location,j.jd_text
                                 FROM outbox o JOIN approvals a USING(approval_id)
+                                JOIN jobs j ON j.job_id=a.job_id
                                 WHERE o.kind='card' AND o.status='QUEUED' ORDER BY o.rowid LIMIT 1""").fetchone()
             if not row:
                 return None
@@ -160,11 +172,55 @@ class Store:
                 db.execute("UPDATE outbox SET status='CANCELLED' WHERE uuid=?", (row["uuid"],))
                 return None
             db.execute("UPDATE outbox SET status='SENDING',started_at=? WHERE uuid=?", (now, row["uuid"]))
-            return dict(row)
+            return {
+                "uuid": row["uuid"],
+                "recipient": row["recipient"],
+                "approval_id": row["approval_id"],
+                "job_id": row["job_id"],
+                "decision_round": row["decision_round"],
+                "summary": job_summary(row["company"], row["title"], row["location"], row["jd_text"]),
+            }
 
     def card_receipt(self, key, status, remote_id):
         if status == "SENT" and not remote_id:
             status = "UNKNOWN"
         with self.transaction(write=True) as db:
             return db.execute("""UPDATE outbox SET status=?,remote_id=? WHERE uuid=?
-                                 AND status IN ('SENDING','UNKNOWN')""", (status, remote_id, key)).rowcount
+                                 AND kind='card' AND status IN ('SENDING','UNKNOWN')""", (status, remote_id, key)).rowcount
+
+    def take_table_write(self):
+        with self.transaction(write=True) as db:
+            now = time()
+            # A lost worker may already have created the Bitable record. Never replay blindly.
+            db.execute("""UPDATE outbox SET status='UNKNOWN' WHERE kind='write_table'
+                          AND status='SENDING' AND started_at<?""", (now - 60,))
+            row = db.execute("""SELECT o.client_token,a.approval_id,a.job_id,a.decision_round,
+                                       d.decision,d.decided_at,
+                                       j.company,j.title,j.location,j.jd_text
+                                FROM outbox o
+                                JOIN approvals a USING(approval_id)
+                                JOIN decision_audit d USING(approval_id)
+                                JOIN jobs j ON j.job_id=a.job_id
+                                WHERE o.kind='write_table' AND o.status='QUEUED'
+                                ORDER BY o.rowid LIMIT 1""").fetchone()
+            if not row:
+                return None
+            db.execute("UPDATE outbox SET status='SENDING',started_at=? WHERE client_token=?",
+                       (now, row["client_token"]))
+            return {
+                "client_token": row["client_token"],
+                "approval_id": row["approval_id"],
+                "job_id": row["job_id"],
+                "decision_round": row["decision_round"],
+                "decision": row["decision"],
+                "decided_at": row["decided_at"],
+                "summary": job_summary(row["company"], row["title"], row["location"], row["jd_text"]),
+            }
+
+    def table_write_receipt(self, key, status, remote_id):
+        if status == "SENT" and not remote_id:
+            status = "UNKNOWN"
+        with self.transaction(write=True) as db:
+            return db.execute("""UPDATE outbox SET status=?,remote_id=? WHERE client_token=?
+                                 AND kind='write_table' AND status IN ('SENDING','UNKNOWN')""",
+                              (status, remote_id, key)).rowcount

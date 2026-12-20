@@ -19,6 +19,15 @@ def allowed_ids() -> frozenset[str]:
     return frozenset(s.strip() for s in raw.split(",") if s.strip())
 
 
+def bitable_target() -> tuple[str, str] | None:
+    load_dotenv(ROOT / ".env", interpolate=False)
+    app_token = os.getenv("FEISHU_BITABLE_APP_TOKEN", "").strip()
+    table_id = os.getenv("FEISHU_BITABLE_TABLE_ID", "").strip()
+    if app_token and table_id:
+        return app_token, table_id
+    return None
+
+
 def profile_version() -> str:
     profile = json.loads((ROOT / "profile_facts.json").read_text(encoding="utf-8"))
     version = profile["profile_version"].strip()

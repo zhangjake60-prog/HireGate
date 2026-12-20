@@ -16,6 +16,25 @@ TRUNCATED = re.compile(
     r"(?:待补(?:充|正文)?|内容不全|已截断|展开全文|查看全文|内容省略|见链接|见原文|"
     r"岗位职责|岗位要求|任职要求|任职资格|工作内容|职责:|要求:|\.{3,}|…+)\s*[:。.!]*$"
 )
+CONTACT_UNAMBIGUOUS = re.compile(
+    r"(?i)(?:联系人|联络人|招聘负责人|投递联系|咨询联系|联系电话|联系方式|"
+    r"手机号|手机号码|微信号|投递邮箱|简历邮箱|简历投递|投递方式|qq号)\s*[：:=]?\s*[^\n。！？；;，,]*"
+)
+CONTACT_LABELED = re.compile(
+    r"(?i)(?:电话|座机|手机|微信|wechat|vx|qq|邮箱|e-?mail)"
+    r"(?:\s*[：:=]\s*[^\n。！？；;，,]*|\s+[A-Za-z0-9_.+-@]{5,})"
+)
+SENSITIVE = re.compile(
+    r"(?i)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)|"
+    r"(?<!\d)0\d{2,3}[-\s]?\d{7,8}(?!\d)|"
+    r"(?<!\d)\d{17}[\dXx](?!\d)|"
+    r"\b(?:ou|on|oc|cli|app|tbl|bascn|sk|pk|ghp|xoxb|xoxp)[-_][A-Za-z0-9_-]{3,}\b|"
+    r"\bbearer\s+\S+|"
+    r"\b(?:token|secret|api[_-]?key|password|passwd|app_secret)\s*[：:=]\s*\S+)"
+)
+DIVIDER = re.compile(r"^[\s\-_=*~·•#]+$")
+SUMMARY_MAX_LEN = 120
 
 
 class Submission(BaseModel):
@@ -83,3 +102,46 @@ def identify(s: Submission) -> tuple[str, str, str, bool]:
     complete = (s.is_complete is not False and letters >= 24
                 and not TRUNCATED.search(prose) and bool(has_job_language))
     return key, url, digest, complete
+
+
+def sanitize_summary(text: str, max_len: int = SUMMARY_MAX_LEN) -> str:
+    """Strip URLs, contact PII and credential patterns, keeping job-side text within max_len."""
+    cleaned = URL.sub(" ", text or "")
+    cleaned = CONTACT_UNAMBIGUOUS.sub(" ", cleaned)
+    cleaned = CONTACT_LABELED.sub(" ", cleaned)
+    cleaned = SENSITIVE.sub(" ", cleaned)
+    # Clean leftover empty punctuation clusters left by stripped clauses.
+    cleaned = re.sub(r"[，,、;；]\s*(?=[。！？!?]|$)", "", cleaned)
+    cleaned = re.sub(r"([。！？!?])(?:\s*[，,、;；。！？!?])+", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\r\n，,、;；:：|｜")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max(1, max_len - 1)].rstrip(" \t，,、;；:：|｜") + "…"
+    return cleaned
+
+
+def job_summary(company: str = "", title: str = "", location: str = "", jd_text: str = "",
+                max_len: int = SUMMARY_MAX_LEN) -> str:
+    """Build a desensitized job summary from structured fields and/or the opening lines of jd_text."""
+    header_parts = [sanitize_summary(part, max_len) for part in (title, company, location)]
+    header = " · ".join(p for p in header_parts if p)
+
+    lines: list[str] = []
+    budget = 0
+    for raw_line in (jd_text or "").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or DIVIDER.match(stripped):
+            continue
+        piece = sanitize_summary(stripped, max_len)
+        if not piece:
+            continue
+        lines.append(piece)
+        budget += len(piece) + 1
+        if budget >= max_len + 16:
+            break
+    snippet = "｜".join(lines)
+
+    if header and snippet:
+        combined = snippet if snippet.startswith(header) else f"{header}｜{snippet}"
+    else:
+        combined = header or snippet
+    return sanitize_summary(combined, max_len) or "岗位待审（正文已脱敏）"
