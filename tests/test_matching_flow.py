@@ -113,7 +113,7 @@ def test_live_config_guarded_public_payload_and_bitable(api, store, provider, mo
     assert payload["model"] == "custom-model" and payload["temperature"] == 0.25
     system, user = payload["messages"]
     assert system == provider.call_args.kwargs["json"]["messages"][0]
-    assert all(k in system["content"] for k in ("v1.2-20261222", "eval.v1", "forbidden_claims", "L5"))
+    assert all(k in system["content"] for k in ("v1.3-20261222", "eval.v1", "forbidden_claims", "L5"))
     assert all(k not in user["content"] for k in ("张三", "13987654321", "private", "test-key"))
     task = get_task(api, job)
     assert task["eval_status"] == "SCORED"

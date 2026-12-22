@@ -72,7 +72,7 @@ def test_offline_export_default_path_determinism_and_ground_truth(tmp_path, stor
             assert raw not in text
     headings = re.findall(r"^## (\S+)", texts[prep.PROFILE_MD], re.M)
     assert headings == [i["evidence_id"] for i in profile["evidence_items"]] + ["owner_hard_constraints", "level_definitions"]
-    assert "EV-10 · L2" in texts[prep.PROFILE_MD] and "EV-11 · L1" in texts[prep.PROFILE_MD]
+    assert "EV-10 · L2" in texts[prep.PROFILE_MD] and "EV-11 · L2" in texts[prep.PROFILE_MD]
     assert "企业 Agent 产品经理" in texts[prep.JOBS_MD] and "核对项目规模" in texts[prep.JOBS_MD]
     assert "HARD_REJECTED" in texts[prep.JOBS_MD] and "未评分" in texts[prep.JOBS_MD]
     cases = json.loads(texts["dify_rag_eval_20.json"])

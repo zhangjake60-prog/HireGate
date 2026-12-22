@@ -164,7 +164,7 @@ def test_profile_projection_and_filters(api, monkeypatch):
                           "forbidden_claims"} for i in data["evidence_items"])
     assert [i["evidence_id"] for i in get(api, "profile/summary", min_level="L3")["evidence_items"]] == [
         "EV-01", "EV-02", "EV-03", "EV-04", "EV-07"]
-    assert not get(api, "profile/summary", min_level="L2", evidence_id="EV-11")["evidence_items"]
+    assert not get(api, "profile/summary", min_level="L3", evidence_id="EV-11")["evidence_items"]
     assert get(api, "profile/summary", evidence_id="EV-99")["evidence_items"][0]["level"] == "L0"
     for bad in ({"min_level": "L6"}, {"evidence_id": "EV-1"}, {"owner_id": "owner"}):
         assert api.get(BASE + "profile/summary", params=bad).status_code == 422

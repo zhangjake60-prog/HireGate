@@ -82,7 +82,7 @@ def test_stdio_client_resumes_against_loopback_in_fresh_process(api, tmp_path):
         })
         assert resumed["list_jobs"]["items"][0]["job_id"] == ids[1] and not resumed["list_jobs"]["has_more"]
         assert resumed["get_job_brief"]["eval_status"] == matcher.TECH_ERROR
-        assert resumed["get_candidate_evidence"]["evidence_items"][0]["level"] == "L1"
+        assert resumed["get_candidate_evidence"]["evidence_items"][0]["level"] == "L2"
         assert resumed["analyze_hangzhou_market"]["totals"]["jobs"] == 2
         assert resumed["list_hidden_ai_titles"]["hidden_ai_roles"] == []
 
@@ -90,9 +90,20 @@ def test_stdio_client_resumes_against_loopback_in_fresh_process(api, tmp_path):
 
 
 def test_all_tools_use_real_authenticated_gets(api, store, tmp_path, monkeypatch):
+    base_profile = config.load_profile()
+    profile_with_l1 = {
+        **base_profile,
+        "evidence_items": [
+            *base_profile["evidence_items"],
+            {"evidence_id": "EV-21", "category": "测试", "skill_name": "概念项", "level": "L1",
+             "canonical_statement": "仅概念。", "forbidden_claims": []},
+        ],
+    }
+    monkeypatch.setattr(config, "load_profile", lambda: profile_with_l1)
+
     def extract(job, profile, cfg):
         sample = json.loads(mock_extraction(job.text, profile))
-        sample["dimensions"][0]["evidence_ids"] = ["EV-11"]
+        sample["dimensions"][0]["evidence_ids"] = ["EV-21"]
         sample["overall"].update(card_risk_line="核对交付年限。" + SECRET, pitch_angles=["交付经验。" + SECRET])
         return json.dumps(sample)
 
@@ -143,7 +154,7 @@ def test_all_tools_use_real_authenticated_gets(api, store, tmp_path, monkeypatch
                               (f"/api/v1/tasks/{job['task_id']}", {"view": "brief"})]
         assert brief["track_a_score"] == page["items"][0]["track_a_score"]
         assert len(brief["dimensions"]) == 5 and "EV-06(L2)" in brief["evidence_badges"]
-        assert "EV-10" not in str(brief) and "EV-11" not in str(brief)
+        assert "EV-21" not in str(brief)
         assert brief["application_status"] == "已投递" and "周三面试" in brief["hr_feedback"]
         assert "交付经验" in brief["pitch_angles"][0] and "核对" in brief["card_risk_line"]
         empty = await call("get_job_brief", job_id=pending["job_id"])

@@ -96,14 +96,15 @@ def test_audit_and_weights_by_key():
 
 def test_badges_rank_by_actual_level_then_id_and_keep_l1_in_dimensions():
     data = response()
-    data["dimensions"][0].update(evidence_ids=["EV-11"])
+    data["dimensions"][0].update(evidence_ids=["EV-21"])
     data["dimensions"][1].update(evidence_status="PARTIAL_TRANSFERABLE",
                                  evidence_ids=["EV-06", "EV-07", "EV-02", "EV-05", "EV-10", "EV-12", "EV-20"])
     extra = {"evidence_id": "EV-20", "level": "L5", "forbidden_claims": []}
-    profile = {**PROFILE, "evidence_items": [*PROFILE["evidence_items"], extra]}
+    extra_l1 = {"evidence_id": "EV-21", "level": "L1", "forbidden_claims": []}
+    profile = {**PROFILE, "evidence_items": [*PROFILE["evidence_items"], extra, extra_l1]}
     result = matcher.score_extraction(json.dumps(data), "", matcher.run_pre_filter(""), profile)
     concept = result["dimensions"][0]
-    assert concept["evidence_ids"] == ["EV-11"] and concept["matched_max_level"] == "L1"
+    assert concept["evidence_ids"] == ["EV-21"] and concept["matched_max_level"] == "L1"
     assert result["matched_evidence_ids"] == ["EV-20", "EV-01", "EV-02", "EV-07", "EV-05", "EV-06", "EV-10"]
     assert set(result["evidence_levels"]) == set(result["matched_evidence_ids"])
 

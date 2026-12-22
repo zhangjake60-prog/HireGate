@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "profile_version": "v1.2-20261222",
+  "profile_version": "v1.3-20261222",
   "updated_at": "2026-12-22",
   "note": "仅包含本人核实的客观事实与求职硬边界，与评分规则物理分离。系统引用本档案时，严禁超出 level 允许范围或触碰 forbidden_claims。",
   "level_definitions": {
@@ -219,16 +219,16 @@
       "level": "L2",
       "target_level_after_hiregate": "L3",
       "execution_mode": "ai_assisted_integration_practice",
-      "canonical_statement": "已在 HireGate 验证飞书自建应用通过 WSS 直连收消息、审批回调在 3 秒内原地更新卡片，以及云盘独立多维表格（Bitable）自动补列与写入同步，发件箱回执为 SENT。n8n 工作流编排仍待 M3 实践。",
+      "canonical_statement": "已在 HireGate 验证飞书自建应用通过 WSS 直连收消息、审批回调在 3 秒内原地更新卡片、云盘独立多维表格（Bitable）自动补列与写入同步（发件箱回执为 SENT）；并在本机 Docker n8n 导入并手动实跑 V2EX 公开岗位工作流，真实入库 4 条记录（channel=n8n, origin_source=v2ex）且全部自动触发 V1 评估并拦截过滤不匹配岗位。",
       "project_or_org": "HireGate（本地项目）",
-      "my_role": "配置自建应用权限并验收消息、卡片回调和写表结果",
-      "ai_boundary": "接入代码与排障由 AI 协助完成，当前证据仅覆盖飞书联调和验收。",
+      "my_role": "配置飞书自建应用与本地 n8n 工作流模板，实跑验证消息、卡片回调、写表及 n8n 自动化入库评估链路",
+      "ai_boundary": "接入代码、工作流 JSON 与排障由 AI 协助完成，当前证据覆盖本机联调、手动实跑与验收，不含线上定时运维与告警经验。",
       "verifiable_artifacts": [
         "app/feishu_worker.py 的 WSS 直连、原卡更新与自动补列实现",
-        "本机 outbox 发卡和写表 SENT 回执及云盘多维表格记录"
+        "本机 outbox 发卡和写表 SENT 回执及云盘多维表格记录",
+        "workflows/v2ex_public_jobs_to_hiregate.json 实跑记录及本机 SQLite 4 条 n8n/v2ex 入库与评估记录"
       ],
       "forbidden_claims": [
-        "已完成 n8n 工作流编排",
         "具备生产级 n8n 工作流编排或运维经验"
       ]
     },
@@ -253,18 +253,21 @@
     },
     {
       "evidence_id": "EV-11",
-      "category": "Agent 协议与权限（9天补齐项）",
+      "category": "Agent 协议与权限",
       "skill_name": "MCP Server（FastMCP）开发、权限隔离与断点续跑",
-      "level": "L1",
+      "level": "L2",
       "target_level_after_hiregate": "L3",
-      "execution_mode": "concept_only_pending_hiregate",
-      "canonical_statement": "已理解 MCP 的 Host/Client/Server 角色、检索前权限过滤与无状态长任务断点续跑原理，尚未亲手开发并接入客户端实测（计划在 HireGate Day 7 实战补齐至 L3）。",
-      "project_or_org": "HireGate（计划中）",
-      "my_role": "待实战补齐",
-      "ai_boundary": "当前无实操证据。",
-      "verifiable_artifacts": [],
+      "execution_mode": "ai_assisted_mcp_practice",
+      "canonical_statement": "已在 HireGate 落地基于 FastMCP 的本地只读 MCP Server（仅通过鉴权 HTTP 调用 FastAPI，禁止直连数据库、审批或外投），并在 Codex 桌面端全局挂载 stdio 服务，实测调用 analyze_hangzhou_market 与 list_hidden_ai_titles 读取本机真实岗位账本并输出缺口分析。",
+      "project_or_org": "HireGate（本地项目）",
+      "my_role": "定义 MCP 只读权限边界与工具契约，完成 Codex 客户端挂载与真实数据调用验收",
+      "ai_boundary": "FastMCP 服务端代码由 AI 协助编写，当前证据覆盖本地单人只读客户端实测，不含多租户生产级 MCP 服务部署与长任务断点续跑线上运维经验。",
+      "verifiable_artifacts": [
+        "app/mcp_server.py 与 tests/test_mcp_server.py",
+        "Codex 桌面端挂载 hiregate MCP（stdio）并调用 analyze_hangzhou_market / list_hidden_ai_titles 的实测记录"
+      ],
       "forbidden_claims": [
-        "开发过生产级 MCP Server（完成 Day 7 前禁止宣称）"
+        "开发过生产级 MCP Server"
       ]
     },
     {

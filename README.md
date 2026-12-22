@@ -35,7 +35,7 @@ flowchart LR
 | M1 / M1.1 · 已实测 | 飞书 WSS 收消息、3 秒内原卡审批、云盘 Bitable 自动补列和首次写入均已联调。 |
 | M2 · 已实测 | DeepSeek V1 跑过 10 个 JD 样本位。留存的 live 报告中 6 条有分、2 条预筛排除、1 条技术复核、1 条待补正文。该轮记录 3 次模型调用，无可对照盲标，准确率为 N/A。 |
 | M3 · 已实测（Dify RAG） | Dify Cloud 完成脱敏知识库（`text-embedding-v4`、`## ` 分块、`Top K=3`）与 3 组策略×20 题对照（`vector_only`、`hybrid+qwen3-rerank`、`hybrid+qwen3-rerank+0.5` 阈值，`qwen4-35b-a3b`）。初评发现规则脚本 8/8 否定复述假阳性（跨行否定列表作用域与中文否定词漏配），校准并补回归测试后三组均 20/20（0 违禁、0 越级、5/5 拒答），`0.5` 阈值在超纲题将检索上下文前置截空且无误杀。`EV-10` 升至 `L2`。 |
-| M3 · 离线通过与待手验 | FastMCP 已做 stdio 与本机 API 测试，增量写表与 n8n 模板均通过离线验证。待手验：n8n 导入与定时运行、飞书增量更新实写、Coze 选型对照；`EV-09`、`EV-10` 为 `L2`，`EV-11` 保持 `L1`。 |
+| M3 · 已实测（n8n & MCP） | 本地 Docker n8n 导入并手动实跑 V2EX 岗位入库模板，写入 4 条真实记录并自动触发 V1 评估过滤；Codex 桌面端挂载只读 FastMCP（`stdio`）并实测调用 `analyze_hangzhou_market` / `list_hidden_ai_titles` 读取本机账本。`EV-09`、`EV-10`、`EV-11` 均为 `L2`（日报模板、飞书增量更新实写与 Coze 对照按求职需要择机补验）。 |
 
 ## 快速开始
 
