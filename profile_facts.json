@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "profile_version": "v1.0-20261219",
-  "updated_at": "2026-12-19",
+  "profile_version": "v1.2-20261222",
+  "updated_at": "2026-12-22",
   "note": "仅包含本人核实的客观事实与求职硬边界，与评分规则物理分离。系统引用本档案时，严禁超出 level 允许范围或触碰 forbidden_claims。",
   "level_definitions": {
     "L0": "未接触或明确不具备（禁止宣称满足）",
@@ -193,50 +193,62 @@
     },
     {
       "evidence_id": "EV-08",
-      "category": "容器化部署（9天补齐项）",
-      "skill_name": "Docker / Docker Compose 自托管与容器日志排障",
-      "level": "L1",
+      "category": "容器化部署",
+      "skill_name": "Docker Compose 本地部署与内存限制",
+      "level": "L2",
       "target_level_after_hiregate": "L3",
-      "execution_mode": "concept_only_pending_practice",
-      "canonical_statement": "已理解镜像、容器、端口映射、持久卷与 docker-compose 的核心概念，尚未在本机完成安装部署与独立看容器日志排障（计划在 HireGate Day 1-2 实战补齐至 L3）。",
-      "project_or_org": "HireGate（计划中）",
-      "my_role": "待实战补齐",
-      "ai_boundary": "当前无实操证据。",
-      "verifiable_artifacts": [],
+      "execution_mode": "ai_assisted_local_practice",
+      "canonical_statement": "在 M1 8GB 本机通过 docker-compose.yml 部署并验证 hiregate-n8n 容器运行，配置持久卷和 1g 内存上限，实测上限为 1,073,741,824 字节。",
+      "project_or_org": "HireGate（本地项目）",
+      "my_role": "确定本机资源限制并验收容器运行状态",
+      "ai_boundary": "在 AI 协助下完成本机部署，尚无独立生产运维与排障证据。",
+      "verifiable_artifacts": [
+        "docker-compose.yml 中的 hiregate-n8n 与 mem_limit 配置",
+        "RUNBOOK.md 中的 docker inspect 内存上限核验记录"
+      ],
       "forbidden_claims": [
-        "具备 Docker 生产环境部署与排障经验（完成 Day 1-2 实战前禁止宣称）"
+        "具备 Docker 生产环境部署与排障经验",
+        "具备 Kubernetes / K8s 生产集群运维经验",
+        "具备高并发容器运维经验"
       ]
     },
     {
       "evidence_id": "EV-09",
-      "category": "可视化工作流与企业生态（9天补齐项）",
-      "skill_name": "n8n 自动化编排与飞书自建应用机器人/多维表格",
-      "level": "L0",
+      "category": "可视化工作流与企业生态",
+      "skill_name": "飞书自建应用机器人、审批卡片与多维表格同步",
+      "level": "L2",
       "target_level_after_hiregate": "L3",
-      "execution_mode": "not_started_pending_hiregate",
-      "canonical_statement": "目前尚未亲手搭建过 n8n 工作流、飞书自建应用长连接回调或多维表格自动化同步（计划在 HireGate Day 1-5 实战补齐至 L3-L4）。",
-      "project_or_org": "HireGate（计划中）",
-      "my_role": "待实战补齐",
-      "ai_boundary": "当前无实操证据。",
-      "verifiable_artifacts": [],
+      "execution_mode": "ai_assisted_integration_practice",
+      "canonical_statement": "已在 HireGate 验证飞书自建应用通过 WSS 直连收消息、审批回调在 3 秒内原地更新卡片，以及云盘独立多维表格（Bitable）自动补列与写入同步，发件箱回执为 SENT。n8n 工作流编排仍待 M3 实践。",
+      "project_or_org": "HireGate（本地项目）",
+      "my_role": "配置自建应用权限并验收消息、卡片回调和写表结果",
+      "ai_boundary": "接入代码与排障由 AI 协助完成，当前证据仅覆盖飞书联调和验收。",
+      "verifiable_artifacts": [
+        "app/feishu_worker.py 的 WSS 直连、原卡更新与自动补列实现",
+        "本机 outbox 发卡和写表 SENT 回执及云盘多维表格记录"
+      ],
       "forbidden_claims": [
-        "已有 n8n 与飞书多维表格/机器人审批落地经验（完成 Day 5 前禁止宣称）"
+        "已完成 n8n 工作流编排",
+        "具备生产级 n8n 工作流编排或运维经验"
       ]
     },
     {
       "evidence_id": "EV-10",
-      "category": "RAG 检索与评测（9天补齐项）",
+      "category": "RAG 检索与评测",
       "skill_name": "Dify 知识库、混合检索、Rerank 与阈值拒答评测",
-      "level": "L1",
+      "level": "L2",
       "target_level_after_hiregate": "L3",
-      "execution_mode": "concept_only_pending_hiregate",
-      "canonical_statement": "已理解 RAG 切片、混合检索、重排、相关性阈值拒答及幻觉四分类原理，尚未亲手在 Dify 中完成参数调优与对照评测（计划在 HireGate Day 6 实战补齐至 L3）。",
-      "project_or_org": "HireGate（计划中）",
-      "my_role": "待实战补齐",
-      "ai_boundary": "当前无实操证据。",
-      "verifiable_artifacts": [],
+      "execution_mode": "ai_assisted_eval_practice",
+      "canonical_statement": "已在 Dify Cloud 完成脱敏知识库搭建（text-embedding-v4、## 分块、Top K=3）与三组检索策略对照评测（vector_only、hybrid+qwen3-rerank、hybrid+qwen3-rerank+0.5 阈值，qwen4-35b-a3b 跑完 3×20 题），实测超纲题 5/5 稳定拒答且 0.5 阈值可在检索层前置截空超纲上下文；定位并修复规则评分器 8/8 否定复述假阳性（跨行否定列表作用域与中文否定词漏配），校准后三组均 20/20 通过，并沉淀小体量干净语料策略饱和结论。",
+      "project_or_org": "HireGate（本地项目 + Dify Cloud 独立评测）",
+      "my_role": "主导 Dify 知识库流水线排障、分块与检索参数对照实验、人工复核 8 条待核查题号并验收评分器校准结果",
+      "ai_boundary": "评测脚本与评分器校准代码由 AI 协助编写，当前证据基于小体量静态脱敏语料（2 份 Markdown、20 题），不含大规模语料线上高并发 RAG 生产调优与运维经验。",
+      "verifiable_artifacts": [
+        "scripts/prepare_dify_eval.py 与 scripts/score_dify_eval.py（含跨行否定作用域与回归测试）",
+        "本机 data/dify_export/rag_ab_report.md 与 3 组×20 题 Dify Cloud 实测记录"
+      ],
       "forbidden_claims": [
-        "具备生产级 Dify RAG 调优与评测落地经验（完成 Day 6 前禁止宣称）"
+        "具备大规模生产级 Dify RAG 线上高并发调优与运维落地经验"
       ]
     },
     {

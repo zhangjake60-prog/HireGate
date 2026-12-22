@@ -5,10 +5,12 @@ from unittest.mock import Mock
 
 import certifi
 import lark_oapi as lark
+import pytest
 from lark_oapi.api.bitable.v1 import (
     CreateAppTableFieldResponse,
     CreateAppTableRecordResponse,
     ListAppTableFieldResponse,
+    UpdateAppTableRecordResponse,
 )
 from lark_oapi.api.im.v1 import CreateMessageResponse, ReplyMessageResponse
 
@@ -18,6 +20,7 @@ from app.feishu_worker import (
     PENDING_CONTENT_REPLY,
     Worker,
     configure_direct,
+    update_bitable_record,
 )
 
 TEXT = "杭州 AI 应用开发，负责工作流和客服助手，要求有 Python 经验。联系人张三，电话 13000000000。"
@@ -257,7 +260,7 @@ def test_bitable_field_auto_create_and_client_token_write(api, store):
     assert worker.dispatch_one()  # executes Bitable write_table
     assert not worker.dispatch_one()  # queue drained
 
-    # Checked existing columns and auto-created the 5 required text columns
+    # Checked existing columns and auto-created the missing text columns
     list_req = feishu.bitable.v1.app_table_field.list.call_args.args[0]
     assert list_req.app_token == "app_token_x" and list_req.table_id == "tbl_id_y"
     created_fields = [
@@ -313,3 +316,110 @@ def test_bitable_write_timeout_marks_unknown_and_no_auto_replay(api, store):
             "SELECT status, remote_id, client_token FROM outbox WHERE kind='write_table'"
         ).fetchone()
         assert row["status"] == "UNKNOWN" and row["remote_id"] is None and row["client_token"]
+
+
+@pytest.fixture
+def synced_job(api):
+    job = api.post("/api/v1/jobs/submit", json={"text": TEXT}).raise_for_status().json()
+    api.post(f"/api/v1/approvals/{job['approval_id']}/decide", json={
+        "decision": "approved", "decision_round": 1, "open_id": "ou_owner",
+    }).raise_for_status()
+    path = f"/api/v1/jobs/{job['job_id']}/tracking"
+    api.patch(path, json={"hr_feedback": "下周沟通"}).raise_for_status()
+    assert api.post("/internal/table-updates/claim").json() is None
+    create = api.post("/internal/table-writes/claim").json()
+    assert create["hr_feedback"] == "下周沟通"
+    api.post(f"/internal/table-writes/{create['client_token']}/receipt",
+             json={"status": "SENT", "remote_id": "rec123"}).raise_for_status()
+    return path
+
+
+def bitable_client(columns=BITABLE_REQUIRED_FIELDS):
+    client = Mock()
+    fields = client.bitable.v1.app_table_field
+    fields.list.return_value = ListAppTableFieldResponse({
+        "code": 0, "data": {"has_more": False, "items": [{"field_name": name, "type": 1} for name in columns]},
+    })
+    fields.create.return_value = CreateAppTableFieldResponse({"code": 0})
+    return client
+
+
+def test_incremental_tracking_updates_only_two_clean_fields(api, store, synced_job):
+    patch = {"application_status": "一面 13000000000", "hr_feedback": "周五面试 https://example.org hr@example.org"}
+    for _ in range(2):
+        assert api.patch(synced_job, json=patch).raise_for_status().json()["hr_feedback"] == patch["hr_feedback"]
+    with store.transaction() as db:
+        [queued] = db.execute("SELECT * FROM table_sync_queue")
+        assert queued["status"] == "QUEUED" and queued["record_id"] == "rec123"
+        original = tuple(db.execute("SELECT * FROM outbox").fetchone())
+    feishu = bitable_client(BITABLE_REQUIRED_FIELDS[:5])
+    fields = feishu.bitable.v1.app_table_field
+    update = feishu.bitable.v1.app_table_record.update
+    update.return_value = UpdateAppTableRecordResponse({"code": 0, "data": {"record": {"record_id": "rec123"}}})
+    assert not Worker(api, feishu, store.allowed).dispatch_table_update()
+    worker = Worker(api, feishu, store.allowed, bitable=("app", "tbl"))
+    assert worker.dispatch_one() and not worker.dispatch_table_update()
+    update.assert_called_once()
+    req = update.call_args.args[0]
+    assert (req.app_token, req.table_id, req.record_id) == ("app", "tbl", "rec123")
+    assert req.client_token == queued["client_token"]
+    assert req.request_body.fields == {"投递进度": "一面", "HR与面试反馈": "周五面试"}
+    feishu.bitable.v1.app_table_record.create.assert_not_called()
+    fields.list.assert_called_once()
+    assert [call.args[0].request_body.field_name for call in fields.create.call_args_list] == [
+        "赛道A结论", "赛道B结论", "命中证据", "投递进度", "HR与面试反馈"]
+    assert feishu.bitable.v1.method_calls[-1][0] == "app_table_record.update"
+    with store.transaction() as db:
+        assert db.execute("SELECT status FROM table_sync_queue").fetchone()[0] == "SENT"
+        assert tuple(db.execute("SELECT * FROM outbox").fetchone()) == original
+    api.patch(synced_job, json={"hr_feedback": ""}).raise_for_status()
+    assert worker.dispatch_table_update()
+    fields.list.assert_called_once()
+    assert fields.create.call_count == 5
+    assert update.call_args.args[0].request_body.fields == {"投递进度": "一面", "HR与面试反馈": ""}
+    assert update.call_args.args[0].client_token != req.client_token
+
+
+def test_bitable_update_checks_each_target_and_does_not_cache_column_failure():
+    client = bitable_client(BITABLE_REQUIRED_FIELDS[:-1])
+    fields = client.bitable.v1.app_table_field
+    fields.create.return_value = CreateAppTableFieldResponse({"code": 125})
+    update = client.bitable.v1.app_table_record.update
+    update.return_value = UpdateAppTableRecordResponse({"code": 0, "data": {"record": {"record_id": "rec123"}}})
+    item = {"record_id": "rec123", "client_token": "one"}
+    assert update_bitable_record(client, "app", "tbl", item) == ("FAILED", None)
+    update.assert_not_called()
+    fields.create.return_value = CreateAppTableFieldResponse({"code": 0})
+    assert update_bitable_record(client, "app", "tbl", {**item, "client_token": "two"}) == ("SENT", "rec123")
+    for app, table in (("app", "other"), ("other", "tbl")):
+        assert update_bitable_record(client, app, table, {**item, "client_token": app + table}) == ("SENT", "rec123")
+    assert [(call.args[0].app_token, call.args[0].table_id) for call in fields.list.call_args_list] == [
+        ("app", "tbl"), ("app", "tbl"), ("app", "other"), ("other", "tbl")]
+
+
+@pytest.mark.parametrize("outcome,expected", [
+    (TimeoutError(), "UNKNOWN"), ({"code": 0}, "UNKNOWN"),
+    ({"code": 0, "data": {"record": {"record_id": "other"}}}, "UNKNOWN"), ({"code": 125}, "FAILED"),
+])
+def test_table_update_never_replays_ambiguous_or_failed_send(api, store, synced_job, outcome, expected):
+    api.patch(synced_job, json={"application_status": "已投递"}).raise_for_status()
+    feishu = bitable_client()
+    update = feishu.bitable.v1.app_table_record.update
+    if isinstance(outcome, Exception):
+        update.side_effect = outcome
+    else:
+        update.return_value = UpdateAppTableRecordResponse(outcome)
+    worker = Worker(api, feishu, store.allowed, bitable=("app", "tbl"))
+    assert worker.dispatch_table_update() and not worker.dispatch_one()
+    update.assert_called_once()
+    with store.transaction() as db:
+        assert tuple(db.execute("SELECT status,record_id FROM table_sync_queue").fetchone()) == (expected, "rec123")
+
+
+def test_idle_worker_polls_after_two_seconds():
+    worker = Worker(Mock(), Mock(), set())
+    worker.dispatch_one = Mock(return_value=False)
+    worker.wake.wait = Mock(side_effect=StopIteration)
+    with pytest.raises(StopIteration):
+        worker.dispatch_loop()
+    worker.wake.wait.assert_called_once_with(2)

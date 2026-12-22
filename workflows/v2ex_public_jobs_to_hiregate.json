@@ -1,0 +1,162 @@
+{
+  "name": "HireGate · V2EX 杭州与远程 AI 岗位",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c01",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c02",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.v2ex.com/api/topics/show.json?node_name=jobs",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c03",
+      "name": "Get V2EX jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const SMOKE_TEST_ONE_IF_EMPTY = false;\nconst topics = $input.all().flatMap(({ json }) =>\n  Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [json]\n);\nconst seen = new Set();\nconst jobs = [];\nfor (const topic of topics) {\n  const id = String(topic?.id ?? '');\n  if (!/^[1-9]\\d{0,19}$/.test(id) || seen.has(id)) continue;\n  const title = String(topic.title ?? '').trim();\n  const body = String(topic.content || String(topic.content_rendered ?? '').replace(/<[^>]*>/g, ' ')).trim();\n  if (!title && !body) continue;\n  seen.add(id);\n  const text = [title, body].filter(Boolean).join('\\n');\n  const search = text.normalize('NFKC').replace(/https?:\\/\\/\\S+/gi, ' ');\n  const hangzhou = /杭州|\\bhangzhou\\b/i.test(search);\n  const remote = /远程|居家办公|\\bremote\\b/i.test(search.replace(\n    /(?:不(?:支持|接受|允许|能|可|提供)?|非|禁止|无法|无)\\s*(?:全职|居家)?(?:远程|居家办公)|\\b(?:no|not|non)[ -]+remote\\b/gi, ' '\n  ));\n  const relevant = /\\b(?:ai|agents?|agentic|workflows?|dify|n8n|fde|llm|rag|mcp|prompt)\\b|人工智能|智能体|工作流|大模型|提示词/i.test(search);\n  jobs.push({\n    match: (hangzhou || remote) && relevant,\n    json: {\n      channel: 'n8n', origin_source: 'v2ex', message_id: 'v2ex-' + id, source_job_id: id,\n      url: 'https://www.v2ex.com/t/' + id, title: Array.from(title).slice(0, 256).join(''),\n      location: hangzhou ? '杭州' : remote ? '远程' : '',\n      text: Array.from(text).slice(0, 100000).join(''),\n      ...(!body || Array.from(text).length > 100000 ? { is_complete: false } : {})\n    }\n  });\n}\nconst matched = jobs.filter(job => job.match);\nconst selected = matched.length || !SMOKE_TEST_ONE_IF_EMPTY ? matched : jobs.slice(0, 1);\nreturn selected.map(({ json }) => ({ json }));"
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c04",
+      "name": "Build submissions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/api/v1/jobs/submit",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_LOCAL_API_TOKEN"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c05",
+      "name": "Submit to HireGate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get V2EX jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get V2EX jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get V2EX jobs": {
+      "main": [
+        [
+          {
+            "node": "Build submissions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build submissions": {
+      "main": [
+        [
+          {
+            "node": "Submit to HireGate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Shanghai"
+  },
+  "pinData": {}
+}

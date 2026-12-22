@@ -26,12 +26,12 @@ CONTACT_LABELED = re.compile(
 )
 SENSITIVE = re.compile(
     r"(?i)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
-    r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)|"
-    r"(?<!\d)0\d{2,3}[-\s]?\d{7,8}(?!\d)|"
-    r"(?<!\d)\d{17}[\dXx](?!\d)|"
+    r"(?<![A-Za-z0-9])(?:\+?86[-\s]?)?1[3-9]\d{9}(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])0\d{2,3}[-\s]?\d{7,8}(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])\d{17}[\dXx](?![A-Za-z0-9])|"
     r"\b(?:ou|on|oc|cli|app|tbl|bascn|sk|pk|ghp|xoxb|xoxp)[-_][A-Za-z0-9_-]{3,}\b|"
     r"\bbearer\s+\S+|"
-    r"\b(?:token|secret|api[_-]?key|password|passwd|app_secret)\s*[：:=]\s*\S+)"
+    r"\b(?:client_token|token|secret|api[_-]?key|password|passwd|app_secret)\s*[：:=]\s*\S+)"
 )
 DIVIDER = re.compile(r"^[\s\-_=*~·•#]+$")
 SUMMARY_MAX_LEN = 120
@@ -42,13 +42,14 @@ class Submission(BaseModel):
 
     message_id: Name = Field(default_factory=lambda: uuid4().hex)
     tenant: Name = "local"
-    channel: Literal["local", "feishu"] = "local"
+    channel: Literal["local", "feishu", "n8n"] = "local"
     origin_source: Name = "unknown"
     source_job_id: Name | None = Field(None, validation_alias=AliasChoices("source_job_id", "job_id"))
     url: str | None = Field(None, max_length=4096)
     company: str = Field("", max_length=256)
     title: str = Field("", max_length=256)
     location: str = Field("", max_length=256)
+    salary: str = Field("", max_length=128)
     text: str = Field("", max_length=100000, validation_alias=AliasChoices("text", "jd_text"))
     is_complete: bool | None = None
     sender_open_id: Name | None = None
@@ -92,6 +93,8 @@ def identify(s: Submission) -> tuple[str, str, str, bool]:
     digest = hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
     key = ("id:" + s.source_job_id if s.source_job_id else
            "url:" + url if url else "fp:" + digest)
+    if s.salary.strip():  # Salary changes the evaluation but not the M1 job identity.
+        digest = hashlib.sha256((digest + normalize(s.salary)).encode()).hexdigest()
 
     prose = URL.sub(" ", body).strip()
     letters = sum(c.isalnum() for c in prose)
@@ -104,12 +107,17 @@ def identify(s: Submission) -> tuple[str, str, str, bool]:
     return key, url, digest, complete
 
 
-def sanitize_summary(text: str, max_len: int = SUMMARY_MAX_LEN) -> str:
-    """Strip URLs, contact PII and credential patterns, keeping job-side text within max_len."""
+def redact(text: str) -> str:
+    """Remove contact details and credentials without merging JD sections."""
     cleaned = URL.sub(" ", text or "")
     cleaned = CONTACT_UNAMBIGUOUS.sub(" ", cleaned)
     cleaned = CONTACT_LABELED.sub(" ", cleaned)
-    cleaned = SENSITIVE.sub(" ", cleaned)
+    return SENSITIVE.sub(" ", cleaned)
+
+
+def sanitize_summary(text: str, max_len: int = SUMMARY_MAX_LEN) -> str:
+    """Strip URLs, contact PII and credential patterns, keeping job-side text within max_len."""
+    cleaned = redact(text)
     # Clean leftover empty punctuation clusters left by stripped clauses.
     cleaned = re.sub(r"[，,、;；]\s*(?=[。！？!?]|$)", "", cleaned)
     cleaned = re.sub(r"([。！？!?])(?:\s*[，,、;；。！？!?])+", r"\1", cleaned)

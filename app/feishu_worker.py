@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from uuid import NAMESPACE_URL, uuid5
+from weakref import WeakKeyDictionary
 
 import certifi
 import httpx
@@ -18,8 +19,11 @@ CHOICES = {"approved": "加入待投", "rejected": "暂不考虑"}
 LOCAL_TIMEOUT = httpx.Timeout(1.2, connect=0.2, write=0.2, pool=0.2)
 NON_TEXT_REPLY = "暂仅支持纯文本岗位描述，请复制 JD 文字发送。"
 PENDING_CONTENT_REPLY = "已记录为待补正文（未触发评估扣费），请补充完整 JD 文字。"
-BITABLE_REQUIRED_FIELDS = ("岗位ID", "岗位摘要", "审批结论", "审批轮次", "决策时间")
+BITABLE_REQUIRED_FIELDS = ("岗位ID", "岗位摘要", "审批结论", "审批轮次", "决策时间",
+                           "赛道A结论", "赛道B结论", "命中证据", "投递进度", "HR与面试反馈")
 BITABLE_TEXT_TYPE = 1
+# Each SDK client has one dispatch loop. Forget its checked tables when the client goes away.
+_VERIFIED_TABLES = WeakKeyDictionary()
 CN_TZ = timezone(timedelta(hours=8))
 
 
@@ -35,8 +39,28 @@ def _card_summary(item_summary: str | None, job_id: str) -> str:
     return sanitize_summary(item_summary or "", 120) or f"岗位 {job_id[:8]}"
 
 
+def _track(item, track):
+    decision = item.get(f"track_{track}_decision") or "REVIEW"
+    score = item.get(f"track_{track}_score")
+    return f"{decision}({score if score is not None else '待复核'})"
+
+
 def card_content(item: dict) -> dict:
     summary = _card_summary(item.get("summary"), item["job_id"])
+    company = sanitize_summary(item.get("company"), 24) or "公司未注明"
+    role = sanitize_summary(item.get("title"), 36) or sanitize_summary(summary.split("｜")[0], 24)
+    salary = sanitize_summary(item.get("salary"), 24) or "薪资未披露"
+    lines = []
+    if not item.get("title"):
+        lines.append(f"岗位摘要：{sanitize_summary(summary, 48)}")
+    lines.append(f"赛道A: {_track(item, 'a')} | 赛道B: {_track(item, 'b')}")
+    if item.get("eval_status") == "NEEDS_REVIEW_TECH_ERROR":
+        lines.append("技术复核原因: " + sanitize_summary(item.get("tech_error_reason"), 48))
+    else:
+        badges = item.get("evidence_badges", [])
+        lines.append("命中证据: " + (", ".join(badges[:4]) or "暂无") + ("…" if len(badges) > 4 else ""))
+    risk = sanitize_summary(item.get("card_risk_line"), 48) or "请核实岗位要求"
+    lines.extend([f"风险: {risk}", f"第 {item['decision_round']} 轮 · 仅记录意向，不会投递简历。"])
     buttons = [
         {"tag": "button", "type": "primary" if decision == "approved" else "default",
          "text": {"tag": "plain_text", "content": label},
@@ -47,16 +71,11 @@ def card_content(item: dict) -> dict:
     return {
         "config": {"enable_forward": False, "update_multi": True},
         "header": {
-            "title": {"tag": "plain_text", "content": "HireGate · 岗位待审"},
+            "title": {"tag": "plain_text", "content": f"{company} · {role} · {salary}"},
             "template": "blue",
         },
         "elements": [
-            {"tag": "div", "text": {"tag": "plain_text",
-             "content": (
-                 f"岗位摘要：{summary}\n"
-                 f"岗位 {item['job_id'][:8]} · 第 {item['decision_round']} 轮\n"
-                 "仅记录意向，不会投递简历。"
-             )}},
+            {"tag": "div", "text": {"tag": "plain_text", "content": "\n".join(lines)}},
             {"tag": "action", "actions": buttons},
         ],
     }
@@ -157,6 +176,13 @@ def ensure_bitable_fields(client, app_token: str, table_id: str) -> dict[str, in
     return existing
 
 
+def _tracking_fields(item: dict) -> dict[str, str]:
+    return {
+        "投递进度": sanitize_summary(item.get("application_status"), 256),
+        "HR与面试反馈": sanitize_summary(item.get("hr_feedback"), 4000),
+    }
+
+
 def write_bitable_record(client, app_token: str, table_id: str, item: dict) -> tuple[str, str | None]:
     from lark_oapi.api.bitable.v1 import AppTableRecord, CreateAppTableRecordRequest
 
@@ -178,6 +204,10 @@ def write_bitable_record(client, app_token: str, table_id: str, item: dict) -> t
         "审批结论": CHOICES.get(item["decision"], item["decision"]),
         "审批轮次": round_value,
         "决策时间": decided_value,
+        "赛道A结论": _track(item, "a"),
+        "赛道B结论": _track(item, "b"),
+        "命中证据": ", ".join(item.get("evidence_badges", [])),
+        **_tracking_fields(item),
     }
     record = AppTableRecord.builder().fields(fields).build()
     request = (CreateAppTableRecordRequest.builder()
@@ -188,9 +218,35 @@ def write_bitable_record(client, app_token: str, table_id: str, item: dict) -> t
     if not response.success():
         print(f"飞书多维表格写入失败，错误码 {response.code}", flush=True)
         return "FAILED", None
+    _VERIFIED_TABLES.setdefault(client, set()).add((app_token, table_id))
     remote_id = (response.data.record.record_id
                  if (response.data and response.data.record) else None)
     return ("SENT" if remote_id else "UNKNOWN"), remote_id
+
+
+def update_bitable_record(client, app_token: str, table_id: str, item: dict) -> tuple[str, str | None]:
+    from lark_oapi.api.bitable.v1 import AppTableRecord, UpdateAppTableRecordRequest
+
+    # A legacy record can be the first operation after a worker restart.
+    verified = _VERIFIED_TABLES.setdefault(client, set())
+    target = (app_token, table_id)
+    if target not in verified:
+        if ensure_bitable_fields(client, app_token, table_id) is None:
+            return "FAILED", None
+        verified.add(target)
+
+    record = AppTableRecord.builder().fields(_tracking_fields(item)).build()
+    request = (UpdateAppTableRecordRequest.builder()
+               .app_token(app_token).table_id(table_id).record_id(item["record_id"])
+               .client_token(item["client_token"]).request_body(record).build())
+    response = client.bitable.v1.app_table_record.update(request)
+    if not response.success():
+        verified.discard(target)
+        print(f"飞书多维表格更新失败，错误码 {response.code}", flush=True)
+        return "FAILED", None
+    if not response.data or not response.data.record or response.data.record.record_id != item["record_id"]:
+        return "UNKNOWN", None
+    return "SENT", item["record_id"]
 
 
 def toast(kind, text, card: dict | None = None):
@@ -316,28 +372,34 @@ class Worker:
         return True
 
     def dispatch_table_write(self) -> bool:
+        return self._dispatch_table("table-writes", write_bitable_record, "写表")
+
+    def dispatch_table_update(self) -> bool:
+        return self._dispatch_table("table-updates", update_bitable_record, "更新进度")
+
+    def _dispatch_table(self, queue, send, label) -> bool:
         if not self.bitable:
             return False
-        item = self.api.post("/internal/table-writes/claim").raise_for_status().json()
+        item = self.api.post(f"/internal/{queue}/claim").raise_for_status().json()
         if not item:
             return False
         app_token, table_id = self.bitable
         try:
-            status, remote_id = write_bitable_record(self.feishu, app_token, table_id, item)
+            status, remote_id = send(self.feishu, app_token, table_id, item)
         except Exception as exc:
-            # Timeout/network exceptions do not prove whether the record was created.
-            print(f"写表结果待核对 · {type(exc).__name__}", flush=True)
+            # An interrupted request may already have changed the remote table.
+            print(f"{label}结果待核对 · {type(exc).__name__}", flush=True)
             status, remote_id = "UNKNOWN", None
-        self.api.post(f"/internal/table-writes/{item['client_token']}/receipt", json={
+        self.api.post(f"/internal/{queue}/{item['client_token']}/receipt", json={
             "status": status, "remote_id": remote_id,
         }).raise_for_status()
-        print(f"写表 · {status}", flush=True)
+        print(f"{label} · {status}", flush=True)
         return True
 
     def dispatch_one(self) -> bool:
         if self.dispatch_card():
             return True
-        return self.dispatch_table_write()
+        return self.dispatch_table_write() or self.dispatch_table_update()
 
     def dispatch_loop(self):
         while True:
@@ -346,7 +408,7 @@ class Worker:
                     continue
             except httpx.HTTPError:
                 print("未能连接本机服务或确认发件箱结果，请检查 FastAPI。", flush=True)
-            self.wake.wait(10)
+            self.wake.wait(2)
             self.wake.clear()
 
 

@@ -1,0 +1,154 @@
+{
+  "name": "HireGate · 杭州 AI 求职日报",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c06",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8000/health",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c07",
+      "name": "Get health",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8000/api/v1/analytics/market",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_LOCAL_API_TOKEN"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c08",
+      "name": "Get market",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c09",
+      "name": "Wait for both",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const responses = $input.all().map(item => item.json);\nconst health = responses.find(row => typeof row.status === 'string');\nconst market = responses.find(row => row.totals);\nif (!health || !market) throw new Error('缺少健康检查或市场统计结果，请检查两个 HTTP 节点。');\nconst { jobs, status, eval_status } = market.totals;\nconst date = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });\nconst gap = market.top_missing_skills?.[0];\nconst summary = [\n  date + ' · 杭州 AI 求职日报 · 服务 ' + health.status,\n  '本机累计 ' + jobs + ' 岗，已评分 ' + (eval_status.SCORED ?? 0) + ' 岗，非传统职称候选 ' + market.hidden_ai_roles.length + ' 岗。',\n  '待审批 ' + (status.pending_approval ?? 0) + '，待补正文 ' + (status.pending_content ?? 0) + '，技术复核 ' + (eval_status.NEEDS_REVIEW_TECH_ERROR ?? 0) + '。',\n  gap ? '常见缺口或封顶原因 · ' + gap.gap_or_risk + '（' + gap.count + ' 岗）' : ''\n].filter(Boolean).join('\\n');\nreturn [{ json: { summary } }];"
+      },
+      "id": "39071d87-4c45-4a6f-95b3-84f5840e9c10",
+      "name": "Daily digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get health",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get market",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get health": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get market": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both": {
+      "main": [
+        [
+          {
+            "node": "Daily digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Shanghai"
+  },
+  "pinData": {}
+}

@@ -11,6 +11,8 @@
 *.log.*
 logs/
 data/
+day1_jds_10.md
+target_30_jobs.md
 DockerDesktop/
 .DS_Store
 .venv/

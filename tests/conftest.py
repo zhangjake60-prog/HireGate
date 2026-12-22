@@ -10,6 +10,12 @@ from app.main import build_api
 from app.store import Store
 
 
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    # The developer's .env must never turn a regression test into a paid request.
+    monkeypatch.setenv("LLM_API_KEY", "")
+
+
 @pytest.fixture
 def store(tmp_path):
     return Store(tmp_path / "test.sqlite3", frozenset({"ou_owner"}), initial_budget=100)
