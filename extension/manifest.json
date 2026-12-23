@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "HireGate 采集助手",
+  "version": "0.1.0",
+  "description": "一键读取当前招聘页可见岗位信息并发送至 HireGate",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "tabs",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "打开 HireGate 采集助手"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "host_permissions": [
+    "https://*.zhipin.com/*",
+    "https://*.liepin.com/*",
+    "https://*.maimai.cn/*",
+    "https://*.lagou.com/*",
+    "https://*.zhaopin.com/*"
+  ]
+}

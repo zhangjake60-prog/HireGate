@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HireGate 采集助手</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="panel-shell">
+    <header class="top-bar">
+      <div class="checks-row" role="group" aria-label="信息完整度自检">
+        <span id="badge-title" class="check-item" data-state="idle" title="岗位名称：待读取" aria-label="岗位名称：待读取">
+          <span class="check-dot" aria-hidden="true"></span>
+          <span class="check-label" aria-hidden="true">岗位</span>
+        </span>
+        <span id="badge-company-location" class="check-item" data-state="idle" title="公司名称：待读取" aria-label="公司名称：待读取">
+          <span class="check-dot" aria-hidden="true"></span>
+          <span class="check-label" aria-hidden="true">公司</span>
+        </span>
+        <span id="badge-text" class="check-item" data-state="idle" title="JD正文≥120字：待读取" aria-label="JD正文≥120字：待读取">
+          <span class="check-dot" aria-hidden="true"></span>
+          <span class="check-label" aria-hidden="true">JD</span>
+        </span>
+      </div>
+      <button type="button" id="extract-btn" class="extract-btn">
+        <svg class="btn-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89"/>
+          <path d="M13.5 2.5v3h-3"/>
+        </svg>
+        <span class="btn-label">读取当前页</span>
+      </button>
+    </header>
+
+    <main class="form-scroll">
+      <form id="capture-form" class="capture-form" novalidate>
+        <section class="dossier-head">
+          <div class="field-group">
+            <label for="field-title" class="field-label">岗位名称 <span class="required-mark" aria-hidden="true">*</span></label>
+            <input id="field-title" name="title" type="text" class="field-input field-input--title" placeholder="例如：高级后端工程师" autocomplete="off" aria-required="true">
+          </div>
+
+          <div class="field-group">
+            <label for="field-company" class="field-label">公司名称</label>
+            <input id="field-company" name="company" type="text" class="field-input" placeholder="例如：某某科技有限公司" autocomplete="off">
+          </div>
+        </section>
+
+        <section class="dossier-grid">
+          <div class="field-group grid-loc">
+            <label for="field-location" class="field-label">城市区域</label>
+            <input id="field-location" name="location" type="text" class="field-input" placeholder="例如：北京 · 朝阳" autocomplete="off">
+          </div>
+
+          <div class="field-group grid-sal">
+            <label for="field-salary" class="field-label">薪资</label>
+            <input id="field-salary" name="salary" type="text" class="field-input field-mono" placeholder="25-40K" autocomplete="off">
+          </div>
+
+          <div class="field-group">
+            <label for="field-source" class="field-label">来源平台</label>
+            <select id="field-source" name="origin_source" class="field-select">
+              <option value="boss">BOSS直聘</option>
+              <option value="liepin">猎聘</option>
+              <option value="maimai">脉脉</option>
+              <option value="lagou">拉勾</option>
+              <option value="zhilian">智联招聘</option>
+              <option value="web" selected>其他网页</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label" id="level-label">级别</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="level-label">
+              <label class="segment segment--s">
+                <input type="radio" name="level" value="S">
+                <span class="segment-text">S<span class="segment-dot" aria-hidden="true"></span></span>
+              </label>
+              <label class="segment">
+                <input type="radio" name="level" value="A" checked>
+                <span class="segment-text">A</span>
+              </label>
+              <label class="segment">
+                <input type="radio" name="level" value="待定">
+                <span class="segment-text">待定</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section class="dossier-meta">
+          <div class="meta-strip">
+            <label for="field-url" class="meta-tag" title="岗位链接">URL</label>
+            <input id="field-url" name="url" type="url" class="meta-input" readonly placeholder="读取当前页后自动脱敏生成" aria-label="岗位链接">
+          </div>
+        </section>
+
+        <section class="dossier-body">
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="field-text" class="field-label">JD原文</label>
+              <span id="text-counter" class="char-counter" aria-live="off">0 字</span>
+            </div>
+            <textarea id="field-text" name="text" class="field-textarea" rows="7" placeholder="点击右上角「读取当前页」提取可见 JD，或手动补充粘贴"></textarea>
+          </div>
+
+          <div class="field-group">
+            <label for="field-note" class="field-label">初筛备注</label>
+            <input id="field-note" name="note" type="text" class="field-input field-input--note" placeholder="可选：匹配点或投递提醒" autocomplete="off">
+          </div>
+        </section>
+      </form>
+    </main>
+
+    <footer class="action-bar">
+      <button type="button" id="submit-btn" class="submit-btn">发送至 HireGate 收件箱</button>
+      <div id="status-bar" class="status-bar" data-kind="neutral" role="status" aria-live="polite">点击「读取当前页」获取当前可见岗位信息</div>
+    </footer>
+  </div>
+
+  <script src="site_selectors.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
