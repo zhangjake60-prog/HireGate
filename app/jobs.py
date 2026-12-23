@@ -76,6 +76,27 @@ def canonical_url(url: str) -> str:
     return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), urlencode(params), ""))
 
 
+def safe_http_url(url: str | None) -> str:
+    """Return a trimmed http(s) URL without whitespace, control chars, or embedded credentials."""
+    if not isinstance(url, str):
+        return ""
+    raw = url.strip()
+    if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return ""
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return ""
+    return raw
+
+
 def identify(s: Submission) -> tuple[str, str, str, bool]:
     body = normalize(s.text)
     urls = URL.findall(body)

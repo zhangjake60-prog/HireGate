@@ -13,9 +13,44 @@ import certifi
 import httpx
 
 from .config import API_URL, allowed_ids, bitable_target, local_token
-from .jobs import sanitize_summary
+from .jobs import safe_http_url as _safe_http_url, sanitize_summary
 
 CHOICES = {"approved": "加入待投", "rejected": "暂不考虑"}
+DECISION_LABELS = {
+    "STRONG_APPLY": "强烈推荐",
+    "APPLY": "建议投递",
+    "REVIEW": "待人工复核",
+    "SKIP": "建议跳过",
+    "TECH_REVIEW": "技术复核",
+}
+DECISION_PRIORITY = {
+    "STRONG_APPLY": 4,
+    "APPLY": 3,
+    "REVIEW": 2,
+    "TECH_REVIEW": 1,
+    "SKIP": 0,
+}
+DECISION_TEMPLATES = {
+    "STRONG_APPLY": "green",
+    "APPLY": "blue",
+    "REVIEW": "orange",
+    "TECH_REVIEW": "orange",
+    "SKIP": "grey",
+}
+DIM_LABELS = {
+    "ai_workflow_architecture": "AI 工作流架构",
+    "delivery_qa_iteration": "交付验收迭代",
+    "domain_business_transfer": "业务迁移",
+    "engineering_stack_fit": "工程栈",
+    "role_constraints_fit": "岗位硬条件",
+}
+DIM_ORDER = {key: index for index, key in enumerate(DIM_LABELS)}
+EVIDENCE_STATUS_LABELS = {
+    "MATCHED": "充分支持",
+    "PARTIAL_TRANSFERABLE": "部分可迁移",
+    "EVIDENCE_MISSING": "待核实",
+    "HARD_GAP": "存在硬缺口",
+}
 LOCAL_TIMEOUT = httpx.Timeout(1.2, connect=0.2, write=0.2, pool=0.2)
 NON_TEXT_REPLY = "暂仅支持纯文本岗位描述，请复制 JD 文字发送。"
 PENDING_CONTENT_REPLY = "已记录为待补正文（未触发评估扣费），请补充完整 JD 文字。"
@@ -45,39 +80,202 @@ def _track(item, track):
     return f"{decision}({score if score is not None else '待复核'})"
 
 
+def _overall_decision(item: dict) -> str:
+    if item.get("eval_status") == "NEEDS_REVIEW_TECH_ERROR":
+        return "TECH_REVIEW"
+    candidates = [
+        decision
+        for decision in (item.get("track_b_decision"), item.get("track_a_decision"))
+        if isinstance(decision, str) and decision in DECISION_PRIORITY
+    ]
+    if not candidates:
+        return "REVIEW"
+    return max(candidates, key=DECISION_PRIORITY.__getitem__)
+
+
+def _score_text(item: dict, track: str) -> str:
+    score = item.get(f"track_{track}_score")
+    if type(score) is int:
+        return f"{score} 分"
+    if item.get("eval_status") == "HARD_REJECTED" and item.get(f"track_{track}_decision") == "SKIP":
+        return "未评分"
+    return "待复核"
+
+
+def _clean_pitch_angles(item: dict, overall: dict) -> list[str]:
+    raw_angles = item.get("pitch_angles") or overall.get("pitch_angles")
+    if not isinstance(raw_angles, list):
+        return []
+    return [
+        cleaned
+        for angle in raw_angles
+        if isinstance(angle, str) and (cleaned := sanitize_summary(angle, 300))
+    ]
+
+
+def _clean_dimensions(item: dict) -> list[dict]:
+    raw_dims = item.get("dimensions")
+    if not isinstance(raw_dims, list):
+        return []
+    filtered = [
+        dim for dim in raw_dims
+        if isinstance(dim, dict) and dim.get("dim_key") in DIM_LABELS
+    ]
+    return sorted(filtered, key=lambda dim: DIM_ORDER[dim["dim_key"]])
+
+
+def _build_collapsible_panel(dimensions: list[dict], pitch_angles: list[str]) -> dict:
+    panel_elements: list[dict] = []
+    for dim in dimensions:
+        dim_name = DIM_LABELS[dim["dim_key"]]
+        score = dim.get("dim_score")
+        score_text = f"{score} 分" if type(score) is int else "待复核"
+        status_label = EVIDENCE_STATUS_LABELS.get(dim.get("evidence_status"))
+        header = f"**{dim_name}** · {score_text}" + (f" · {status_label}" if status_label else "")
+        raw_reason = dim.get("short_reason")
+        raw_gap = dim.get("gap_or_risk")
+        reason = sanitize_summary(raw_reason if isinstance(raw_reason, str) else "", 300) or "暂无"
+        gap = sanitize_summary(raw_gap if isinstance(raw_gap, str) else "", 300) or "无明显缺口"
+        panel_elements.append({
+            "tag": "markdown",
+            "content": f"{header}\n简评：{reason}\n缺口：{gap}",
+        })
+    if dimensions and pitch_angles:
+        panel_elements.append({"tag": "hr"})
+    if pitch_angles:
+        numbered = "\n".join(f"{idx}. {angle}" for idx, angle in enumerate(pitch_angles, 1))
+        panel_elements.append({
+            "tag": "markdown",
+            "content": f"**全部面试切入点**\n{numbered}",
+        })
+    return {
+        "tag": "collapsible_panel",
+        "expanded": False,
+        "padding": "8px 12px 8px 12px",
+        "vertical_spacing": "8px",
+        "border": {"color": "grey", "corner_radius": "6px"},
+        "header": {
+            "title": {
+                "tag": "markdown",
+                "content": "**展开查看 5 维度明细与全部切入点**",
+            },
+            "vertical_align": "center",
+            "padding": "4px 8px 4px 8px",
+            "icon": {
+                "tag": "standard_icon",
+                "token": "down-small-ccm_outlined",
+                "color": "grey",
+                "size": "16px 16px",
+            },
+            "icon_position": "right",
+            "icon_expanded_angle": -180,
+        },
+        "elements": panel_elements,
+    }
+
+
+def _button_column(button: dict) -> dict:
+    return {
+        "tag": "column",
+        "width": "weighted",
+        "weight": 1,
+        "vertical_align": "center",
+        "elements": [button],
+    }
+
+
+def _build_action_columns(item: dict) -> dict:
+    buttons = [
+        {
+            "tag": "button",
+            "type": "primary_filled" if decision == "approved" else "default",
+            "width": "fill",
+            "text": {"tag": "plain_text", "content": label},
+            "behaviors": [
+                {
+                    "type": "callback",
+                    "value": {
+                        "approval_id": item["approval_id"],
+                        "decision_round": item["decision_round"],
+                        "decision": decision,
+                    },
+                }
+            ],
+        }
+        for decision, label in CHOICES.items()
+    ]
+    safe_url = _safe_http_url(item.get("url"))
+    if safe_url:
+        buttons.append({
+            "tag": "button",
+            "type": "primary_text",
+            "width": "fill",
+            "text": {"tag": "plain_text", "content": "查看原岗位"},
+            "behaviors": [
+                {
+                    "type": "open_url",
+                    "default_url": safe_url,
+                    "pc_url": "",
+                    "ios_url": "",
+                    "android_url": "",
+                }
+            ],
+        })
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "small",
+        "columns": [_button_column(btn) for btn in buttons],
+    }
+
+
 def card_content(item: dict) -> dict:
     summary = _card_summary(item.get("summary"), item["job_id"])
     company = sanitize_summary(item.get("company"), 24) or "公司未注明"
     role = sanitize_summary(item.get("title"), 36) or sanitize_summary(summary.split("｜")[0], 24)
     salary = sanitize_summary(item.get("salary"), 24) or "薪资未披露"
-    lines = []
+
+    overall = item.get("overall") if isinstance(item.get("overall"), dict) else {}
+    overall_decision = _overall_decision(item)
+    overall_label = DECISION_LABELS.get(overall_decision, "待人工复核")
+    eng_score_text = _score_text(item, "b")
+    prod_score_text = _score_text(item, "a")
+
+    front_lines = []
     if not item.get("title"):
-        lines.append(f"岗位摘要：{sanitize_summary(summary, 48)}")
-    lines.append(f"赛道A: {_track(item, 'a')} | 赛道B: {_track(item, 'b')}")
+        front_lines.append(f"岗位摘要：{summary}")
+    front_lines.append(f"**{overall_label} · 工程轨 {eng_score_text} / 产品轨 {prod_score_text}**")
     if item.get("eval_status") == "NEEDS_REVIEW_TECH_ERROR":
-        lines.append("技术复核原因: " + sanitize_summary(item.get("tech_error_reason"), 48))
-    else:
-        badges = item.get("evidence_badges", [])
-        lines.append("命中证据: " + (", ".join(badges[:4]) or "暂无") + ("…" if len(badges) > 4 else ""))
-    risk = sanitize_summary(item.get("card_risk_line"), 48) or "请核实岗位要求"
-    lines.extend([f"风险: {risk}", f"第 {item['decision_round']} 轮 · 仅记录意向，不会投递简历。"])
-    buttons = [
-        {"tag": "button", "type": "primary" if decision == "approved" else "default",
-         "text": {"tag": "plain_text", "content": label},
-         "value": {"approval_id": item["approval_id"], "decision_round": item["decision_round"],
-                   "decision": decision}}
-        for decision, label in CHOICES.items()
-    ]
+        reason = sanitize_summary(item.get("tech_error_reason"), 160) or "模型评估暂不可用，请人工核实"
+        front_lines.append(f"**技术复核原因**：{reason}")
+
+    raw_risk = item.get("card_risk_line") or overall.get("card_risk_line")
+    risk = sanitize_summary(raw_risk if isinstance(raw_risk, str) else "", 300) or "请核实岗位要求"
+    front_lines.append(f"**核心风险**：{risk}")
+
+    pitch_angles = _clean_pitch_angles(item, overall)
+    if pitch_angles:
+        front_lines.append("**核心面试切入点**")
+        front_lines.extend(f"• {angle}" for angle in pitch_angles[:2])
+
+    dimensions = _clean_dimensions(item)
+    body_elements: list[dict] = [{"tag": "markdown", "content": "\n".join(front_lines)}]
+    if dimensions or pitch_angles:
+        body_elements.append(_build_collapsible_panel(dimensions, pitch_angles))
+    body_elements.append(_build_action_columns(item))
+    body_elements.append({
+        "tag": "markdown",
+        "content": f"<font color='grey'>第 {item['decision_round']} 轮 · 仅记录意向，不会投递简历。</font>",
+    })
+
     return {
+        "schema": "2.0",
         "config": {"enable_forward": False, "update_multi": True},
         "header": {
             "title": {"tag": "plain_text", "content": f"{company} · {role} · {salary}"},
-            "template": "blue",
+            "template": DECISION_TEMPLATES.get(overall_decision, "orange"),
         },
-        "elements": [
-            {"tag": "div", "text": {"tag": "plain_text", "content": "\n".join(lines)}},
-            {"tag": "action", "actions": buttons},
-        ],
+        "body": {"elements": body_elements},
     }
 
 
@@ -85,19 +283,24 @@ def settled_card_content(job_id: str, decision_round: int, summary: str | None, 
     label = CHOICES.get(decision, "已处理")
     clean = _card_summary(summary, job_id)
     return {
+        "schema": "2.0",
         "config": {"enable_forward": False, "update_multi": True},
         "header": {
             "title": {"tag": "plain_text", "content": f"HireGate · 已处理（{label}）"},
             "template": "green" if decision == "approved" else "grey",
         },
-        "elements": [
-            {"tag": "div", "text": {"tag": "plain_text",
-             "content": (
-                 f"岗位摘要：{clean}\n"
-                 f"岗位 {job_id[:8]} · 第 {decision_round} 轮\n"
-                 f"审批结论：{label}（已锁定，不可重复操作；仅记录意向，不会投递简历）"
-             )}},
-        ],
+        "body": {
+            "elements": [
+                {
+                    "tag": "markdown",
+                    "content": (
+                        f"岗位摘要：{clean}\n"
+                        f"岗位 {job_id[:8]} · 第 {decision_round} 轮\n"
+                        f"审批结论：{label}（已锁定，不可重复操作；仅记录意向，不会投递简历）"
+                    ),
+                }
+            ],
+        },
     }
 
 

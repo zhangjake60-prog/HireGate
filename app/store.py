@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from . import config, matcher
 from .evaluations import Lease, claim, freeze, prepare_evaluation, record_result, reserve, settle
-from .jobs import Submission, identify, job_summary, normalize, redact, sanitize_summary
+from .jobs import Submission, identify, job_summary, normalize, redact, safe_http_url, sanitize_summary
 
 OWNER = "owner"
 ENV = "local"
@@ -67,6 +67,24 @@ def read_result(payload):
     return result
 
 
+def _public_dimension(dim: dict) -> dict:
+    reason = dim.get("short_reason", "")
+    gap = dim.get("gap_or_risk", "")
+    item: dict = {
+        "dim_key": dim["dim_key"],
+        "short_reason": sanitize_summary(reason if isinstance(reason, str) else "", 300),
+        "gap_or_risk": sanitize_summary(gap if isinstance(gap, str) else "", 300),
+    }
+    if dim.get("jd_priority") in ("MUST", "PREFERRED", "NOT_MENTIONED"):
+        item["jd_priority"] = dim["jd_priority"]
+    if dim.get("evidence_status") in ("MATCHED", "PARTIAL_TRANSFERABLE", "EVIDENCE_MISSING", "HARD_GAP"):
+        item["evidence_status"] = dim["evidence_status"]
+    score = dim.get("dim_score")
+    if type(score) is int and 0 <= score <= 100:
+        item["dim_score"] = score
+    return item
+
+
 def decision_view(row) -> dict:
     """Only the compact public fields cross the API/Feishu boundary."""
     def header_field(key, labels, limit):
@@ -79,15 +97,31 @@ def decision_view(row) -> dict:
     result = read_result(row["result"])
     levels = result.get("evidence_levels", {})
     badges = [f"{key}({levels[key]})" for key in result.get("matched_evidence_ids", []) if key in levels]
+    overall = result.get("overall") if isinstance(result.get("overall"), dict) else {}
+    risk_line = overall.get("card_risk_line", "")
+    pitch_angles = [
+        cleaned
+        for angle in as_list(overall.get("pitch_angles"))
+        if isinstance(angle, str) and (cleaned := sanitize_summary(angle, 300))
+    ]
+    dimensions = [
+        _public_dimension(dim)
+        for dim in as_list(result.get("dimensions"))
+        if isinstance(dim, dict) and dim.get("dim_key") in matcher.DIM_KEYS
+    ]
+    raw_url = row["url"] if "url" in row.keys() else ""
     return {
         "summary": job_summary(row["company"], row["title"], row["location"], row["jd_text"]),
         "company": header_field("company", "公司名称|公司|企业名称", 24),
         "title": header_field("title", "岗位名称|职位名称|岗位|职位", 36),
         "salary": sanitize_summary(result.get("salary") or row["salary"], 24),
+        "url": safe_http_url(raw_url),
         "eval_status": result.get("eval_status"),
         "evidence_badges": badges,
         "tech_error_reason": result.get("tech_error_reason"),
-        "card_risk_line": sanitize_summary(result.get("overall", {}).get("card_risk_line", ""), 48),
+        "card_risk_line": sanitize_summary(risk_line if isinstance(risk_line, str) else "", 300),
+        "pitch_angles": pitch_angles,
+        "dimensions": dimensions,
         **{f"track_{t}_{k}": result.get(f"track_{t}_{k}") for t in "ab" for k in ("score", "decision")},
     }
 
@@ -545,7 +579,7 @@ class Store(JobReader):
                           AND approval_id IN (SELECT approval_id FROM approvals
                                               WHERE status!='pending' OR expires_at<=?)""", (now,))
             row = db.execute("""SELECT o.uuid,o.recipient,a.approval_id,a.job_id,a.decision_round,
-                                       j.company,j.title,j.location,j.salary,j.jd_text,e.result
+                                       j.company,j.title,j.location,j.salary,j.url,j.jd_text,e.result
                                 FROM outbox o JOIN approvals a USING(approval_id)
                                 JOIN jobs j ON j.job_id=a.job_id
                                 JOIN evaluations e ON e.evaluation_id=a.evaluation_id

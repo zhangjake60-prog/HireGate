@@ -74,11 +74,15 @@ def test_no_key_tech_review_card(api, store, monkeypatch):
     assert task["track_a_score"] is task["track_b_score"] is task["result"]["score"] is None
     item = api.post("/internal/cards/claim").json()
     card = feishu_worker.card_content(item)
-    text = card["elements"][0]["text"]["content"]
+    assert card["schema"] == "2.0" and "elements" not in card
     assert card["header"]["title"]["content"] == "示例企业 · 应用工程师 · 14-25K"
-    assert "赛道A: TECH_REVIEW(待复核) | 赛道B: TECH_REVIEW(待复核)" in text
-    assert "技术复核原因: 未配置 LLM_API_KEY" in text and "命中证据" not in text
-    assert "client_token" not in str(card) and len(card["elements"][1]["actions"]) == 2
+    assert card["header"]["template"] == "orange"
+    text = card["body"]["elements"][0]["content"]
+    assert "**技术复核 · 工程轨 待复核 / 产品轨 待复核**" in text
+    assert "**技术复核原因**：未配置 LLM_API_KEY" in text and "命中证据" not in text
+    assert "TECH_REVIEW" not in str(card)
+    action_row = next(el for el in card["body"]["elements"] if el["tag"] == "column_set")
+    assert "client_token" not in str(card) and len(action_row["columns"]) == 2
     post.assert_not_called()
     with store.transaction() as db:
         assert db.execute("SELECT balance FROM budget").fetchone()[0] == 100
@@ -122,9 +126,14 @@ def test_live_config_guarded_public_payload_and_bitable(api, store, provider, mo
     assert submit(api, **FEISHU, text=TEXT + " 另一个岗位")["task_id"] == another["task_id"]
     assert provider.call_count == 2
     card = feishu_worker.card_content(api.post("/internal/cards/claim").json())
-    assert "EV-06(L2)" in str(card) and "命中证据: " in str(card)
-    assert all(key not in str(card) for key in ("client_token", "guardrail_audit", "short_reason", "test-key"))
-    value = card["elements"][1]["actions"][0]["value"]
+    assert card["schema"] == "2.0"
+    assert all(token not in str(card) for token in (
+        "EV-", "命中证据", "client_token", "guardrail_audit", "short_reason", "test-key",
+        "STRONG_APPLY", "APPLY", "REVIEW", "SKIP", "MATCHED", "PARTIAL_TRANSFERABLE",
+        "EVIDENCE_MISSING", "HARD_GAP", "ai_workflow_architecture",
+    ))
+    action_row = next(el for el in card["body"]["elements"] if el["tag"] == "column_set")
+    value = action_row["columns"][0]["elements"][0]["behaviors"][0]["value"]
     assert api.post(f"/api/v1/approvals/{value['approval_id']}/decide",
                     json={"decision": "approved", "decision_round": 1, "open_id": "ou_owner"}).status_code == 200
     state = store.get_job(another["job_id"])
@@ -392,7 +401,7 @@ def test_cached_badges_on_task_and_four_item_card(api, store, provider):
     item = store.take_card()
     assert item["evidence_badges"] == [f"{key}({levels[key]})" for key in expected]
     card = feishu_worker.card_content(item)
-    assert "EV-01(L4), EV-02(L4), EV-03(L4), EV-07(L3)" in str(card) and "EV-05" not in str(card)
+    assert "EV-" not in str(card) and "命中证据" not in str(card)
     provider.assert_called_once()
 
 
@@ -552,3 +561,44 @@ def test_n8n_tech_review_and_empty_allowlist(api, store, monkeypatch):
     assert get_task(api, other)["eval_status"] == matcher.TECH_ERROR
     with store.transaction() as db:
         assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 1
+
+
+def test_store_take_card_passes_url_full_risk_and_public_dimensions_to_card(store, provider):
+    data = json.loads(calibration.mock_extraction(TEXT, config.load_profile()))
+    long_risk = (
+        "岗位明确需要承接企业工作流搭建与客户验收迭代，"
+        "需核实日常沟通驻场频率以及与研发团队协作边界，避免纯运维消耗。"
+    )
+    data["overall"]["card_risk_line"] = long_risk
+    data["overall"]["pitch_angles"] = [
+        "展示 AI 工作流编排与异常处理实战",
+        "强调客户需求调研到验收上线的闭环能力",
+        "补充 HTTP API 集成调试经验",
+    ]
+    provider.return_value = model_response(json.dumps(data))
+
+    job = store.submit(Submission(**JOB, url="https://example.com/jobs/123", **FEISHU), config.profile_version())
+    item = store.take_card()
+    assert item["url"] == "https://example.com/jobs/123"
+    assert item["card_risk_line"] == long_risk
+    assert len(item["pitch_angles"]) == 3
+    assert len(item["dimensions"]) == 5
+    for dim in item["dimensions"]:
+        assert all(secret not in dim for secret in ("evidence_ids", "matched_max_level", "guardrail_audit"))
+
+    card = feishu_worker.card_content(item)
+    front = card["body"]["elements"][0]["content"]
+    assert f"**核心风险**：{long_risk}" in front and "…" not in front
+    panel = card["body"]["elements"][1]
+    assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
+    assert "3. 补充 HTTP API 集成调试经验" in panel["elements"][-1]["content"]
+    action_row = card["body"]["elements"][2]
+    assert [col["elements"][0]["text"]["content"] for col in action_row["columns"]] == [
+        "加入待投", "暂不考虑", "查看原岗位"
+    ]
+    assert action_row["columns"][2]["elements"][0]["behaviors"][0]["default_url"] == "https://example.com/jobs/123"
+
+    # Confirm take_table_write still succeeds when its query omits j.url
+    assert store.decide(item["approval_id"], 1, "ou_owner", "approved")
+    table_item = store.take_table_write()
+    assert table_item["url"] == "" and table_item["card_risk_line"] == long_risk
