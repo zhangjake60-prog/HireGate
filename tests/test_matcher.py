@@ -182,3 +182,60 @@ def test_config_default_timeout_and_dotenv_call_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_BUDGET_CALLS", "placeholder")
     monkeypatch.delenv("LLM_BUDGET_CALLS")
     assert config.llm_call_limit() == 12
+
+
+def test_overall_job_summary_fit_summary_schema_and_audit():
+    schema = matcher.Extraction.model_json_schema()
+    overall_props = schema["$defs"]["Overall"]["properties"]
+    assert "job_summary" in overall_props and "fit_summary" in overall_props
+    unscored_overall = matcher.unscored(matcher.run_pre_filter(""), "测试错误")["overall"]
+    assert unscored_overall["job_summary"] == "" and unscored_overall["fit_summary"] == ""
+
+    # Legacy overall omitting job_summary/fit_summary still validates with empty defaults
+    legacy = score(response())
+    assert legacy["eval_status"] == "SCORED"
+    assert legacy["overall"]["job_summary"] == "" and legacy["overall"]["fit_summary"] == ""
+
+    # List job_summary: caps to <=3 items & <=120 chars total, audits forbidden claims
+    data = response()
+    data["overall"] = {
+        "job_summary": [
+            "负责企业级多智能体工作流编排设计与工具调用链路稳定性建设" * 2,
+            "熟练手写生产级 Python 代码并推进项目交付验收",
+            "维护接口文档与业务团队协同验收上线",
+            "第四条超出数量限制",
+        ],
+        "fit_summary": "工作流与交付验收经验高度匹配" * 5,  # >80 chars, <=200 soft limit
+        "card_risk_line": "需核实岗位实际驻场频率与线上高并发架构职责边界" * 3,  # >100 chars, <=160 limit
+        "pitch_angles": [],
+    }
+    audited = score(data)
+    assert audited["eval_status"] == "SCORED"
+    js = audited["overall"]["job_summary"]
+    assert isinstance(js, list) and 1 <= len(js) <= 3
+    assert len("\n".join(js)) <= 120
+    assert "熟练手写" not in "\n".join(js)
+    assert "该表述超出证据范围，需人工核实" in js
+    assert audited["guardrail_audit"]["forbidden_claim_hits"]
+    assert len(audited["overall"]["fit_summary"]) <= 80
+    assert len(audited["overall"]["card_risk_line"]) <= 100
+
+    # Empty list job_summary normalizes to ""
+    empty_list = response()
+    empty_list["overall"]["job_summary"] = ["", "   "]
+    assert score(empty_list)["overall"]["job_summary"] == ""
+
+    # Multi-line string job_summary: bounds to <=3 lines & <=120 chars and catches cross-line forbidden claims
+    multiline = response()
+    multiline["overall"]["job_summary"] = "负责搭建工作流\n负责客户交付验收\n负责接口测试\n多余第四行"
+    multi_out = score(multiline)["overall"]["job_summary"]
+    assert isinstance(multi_out, str) and len(multi_out.splitlines()) == 3 and len(multi_out) <= 120
+    assert "多余第四行" not in multi_out
+
+    cross_line = response()
+    cross_line["overall"]["job_summary"] = "要求熟练手写\n生产级 Python/FastAPI/React 代码"
+    cross_line["overall"]["fit_summary"] = "具备生产级 n8n 工作流编排经验"
+    cross_out = score(cross_line)
+    assert cross_out["overall"]["job_summary"] == "该表述超出证据范围，需人工核实"
+    assert cross_out["overall"]["fit_summary"] == "该表述超出证据范围，需人工核实"
+    assert len(cross_out["guardrail_audit"]["forbidden_claim_hits"]) >= 2

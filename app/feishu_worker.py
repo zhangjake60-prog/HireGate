@@ -13,7 +13,12 @@ import certifi
 import httpx
 
 from .config import API_URL, allowed_ids, bitable_target, local_token
-from .jobs import safe_http_url as _safe_http_url, sanitize_summary
+from .jobs import (
+    fallback_job_summary,
+    safe_http_url as _safe_http_url,
+    sanitize_summary,
+    trim_summary_lines,
+)
 
 CHOICES = {"approved": "加入待投", "rejected": "暂不考虑"}
 DECISION_LABELS = {
@@ -93,24 +98,58 @@ def _overall_decision(item: dict) -> str:
     return max(candidates, key=DECISION_PRIORITY.__getitem__)
 
 
+BULLET_PREFIX = re.compile(r"^(?:[•·\-*]+|\d+[.、)])\s*")
+
+
 def _score_text(item: dict, track: str) -> str:
     score = item.get(f"track_{track}_score")
     if type(score) is int:
-        return f"{score} 分"
+        return f"{score}分"
     if item.get("eval_status") == "HARD_REJECTED" and item.get(f"track_{track}_decision") == "SKIP":
         return "未评分"
     return "待复核"
+
+
+def _clean_job_summary(item: dict, overall: dict) -> list[str] | str:
+    raw = item.get("job_summary") or overall.get("job_summary")
+    if isinstance(raw, list):
+        cleaned_items = [
+            text
+            for entry in raw
+            if isinstance(entry, str)
+            and (text := BULLET_PREFIX.sub("", sanitize_summary(entry, 120)).strip())
+        ]
+        if trimmed := trim_summary_lines(cleaned_items, max_items=3, max_total=120):
+            return trimmed
+    elif isinstance(raw, str) and raw.strip():
+        raw_lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if len(raw_lines) >= 2:
+            cleaned_lines = [
+                text
+                for line in raw_lines
+                if (text := BULLET_PREFIX.sub("", sanitize_summary(line, 120)).strip())
+            ]
+            trimmed = trim_summary_lines(cleaned_lines, max_items=3, max_total=120)
+            if len(trimmed) >= 2:
+                return trimmed
+            if trimmed:
+                return trimmed[0]
+        elif text := sanitize_summary(raw_lines[0], 140):
+            return text
+
+    return fallback_job_summary(item.get("jd_text", ""), 140)
 
 
 def _clean_pitch_angles(item: dict, overall: dict) -> list[str]:
     raw_angles = item.get("pitch_angles") or overall.get("pitch_angles")
     if not isinstance(raw_angles, list):
         return []
-    return [
-        cleaned
+    cleaned = [
+        text
         for angle in raw_angles
-        if isinstance(angle, str) and (cleaned := sanitize_summary(angle, 300))
+        if isinstance(angle, str) and (text := sanitize_summary(angle, 50))
     ]
+    return cleaned[:3]
 
 
 def _clean_dimensions(item: dict) -> list[dict]:
@@ -126,27 +165,27 @@ def _clean_dimensions(item: dict) -> list[dict]:
 
 def _build_collapsible_panel(dimensions: list[dict], pitch_angles: list[str]) -> dict:
     panel_elements: list[dict] = []
-    for dim in dimensions:
-        dim_name = DIM_LABELS[dim["dim_key"]]
-        score = dim.get("dim_score")
-        score_text = f"{score} 分" if type(score) is int else "待复核"
-        status_label = EVIDENCE_STATUS_LABELS.get(dim.get("evidence_status"))
-        header = f"**{dim_name}** · {score_text}" + (f" · {status_label}" if status_label else "")
-        raw_reason = dim.get("short_reason")
-        raw_gap = dim.get("gap_or_risk")
-        reason = sanitize_summary(raw_reason if isinstance(raw_reason, str) else "", 300) or "暂无"
-        gap = sanitize_summary(raw_gap if isinstance(raw_gap, str) else "", 300) or "无明显缺口"
-        panel_elements.append({
-            "tag": "markdown",
-            "content": f"{header}\n简评：{reason}\n缺口：{gap}",
-        })
+    if dimensions:
+        dim_lines: list[str] = []
+        for dim in dimensions:
+            dim_name = DIM_LABELS[dim["dim_key"]]
+            score = dim.get("dim_score")
+            score_text = f"{score}分" if type(score) is int else "待复核"
+            status_label = EVIDENCE_STATUS_LABELS.get(dim.get("evidence_status"))
+            status_part = f"（{status_label}）" if status_label else ""
+            raw_reason = dim.get("short_reason")
+            raw_gap = dim.get("gap_or_risk")
+            reason = sanitize_summary(raw_reason if isinstance(raw_reason, str) else "", 40) or "暂无"
+            gap = sanitize_summary(raw_gap if isinstance(raw_gap, str) else "", 40) or "无"
+            dim_lines.append(f"• **{dim_name}** {score_text}{status_part}：{reason}；缺口：{gap}")
+        panel_elements.append({"tag": "markdown", "content": "\n".join(dim_lines)})
     if dimensions and pitch_angles:
         panel_elements.append({"tag": "hr"})
     if pitch_angles:
         numbered = "\n".join(f"{idx}. {angle}" for idx, angle in enumerate(pitch_angles, 1))
         panel_elements.append({
             "tag": "markdown",
-            "content": f"**全部面试切入点**\n{numbered}",
+            "content": f"**面试提示**\n{numbered}",
         })
     return {
         "tag": "collapsible_panel",
@@ -157,7 +196,7 @@ def _build_collapsible_panel(dimensions: list[dict], pitch_angles: list[str]) ->
         "header": {
             "title": {
                 "tag": "markdown",
-                "content": "**展开查看 5 维度明细与全部切入点**",
+                "content": "**展开查看 5 维评分与面试提示**",
             },
             "vertical_align": "center",
             "padding": "4px 8px 4px 8px",
@@ -204,23 +243,6 @@ def _build_action_columns(item: dict) -> dict:
         }
         for decision, label in CHOICES.items()
     ]
-    safe_url = _safe_http_url(item.get("url"))
-    if safe_url:
-        buttons.append({
-            "tag": "button",
-            "type": "primary_text",
-            "width": "fill",
-            "text": {"tag": "plain_text", "content": "查看原岗位"},
-            "behaviors": [
-                {
-                    "type": "open_url",
-                    "default_url": safe_url,
-                    "pc_url": "",
-                    "ios_url": "",
-                    "android_url": "",
-                }
-            ],
-        })
     return {
         "tag": "column_set",
         "flex_mode": "none",
@@ -229,11 +251,41 @@ def _build_action_columns(item: dict) -> dict:
     }
 
 
+def _build_open_url_button(url: str | None) -> dict | None:
+    safe_url = _safe_http_url(url)
+    if not safe_url:
+        return None
+    return {
+        "tag": "button",
+        "type": "primary_text",
+        "width": "fill",
+        "size": "small",
+        "text": {"tag": "plain_text", "content": "查看原岗位"},
+        "behaviors": [
+            {
+                "type": "open_url",
+                "default_url": safe_url,
+                "pc_url": "",
+                "ios_url": "",
+                "android_url": "",
+            }
+        ],
+    }
+
+
 def card_content(item: dict) -> dict:
     summary = _card_summary(item.get("summary"), item["job_id"])
-    company = sanitize_summary(item.get("company"), 24) or "公司未注明"
-    role = sanitize_summary(item.get("title"), 36) or sanitize_summary(summary.split("｜")[0], 24)
-    salary = sanitize_summary(item.get("salary"), 24) or "薪资未披露"
+    raw_company = item.get("company")
+    raw_title = item.get("title")
+    raw_salary = item.get("salary")
+    raw_location = item.get("location")
+    company = sanitize_summary(raw_company if isinstance(raw_company, str) else "", 24) or "公司未注明"
+    role = (
+        sanitize_summary(raw_title if isinstance(raw_title, str) else "", 36)
+        or sanitize_summary(summary.split("｜")[0], 24)
+    )
+    salary = sanitize_summary(raw_salary if isinstance(raw_salary, str) else "", 24)
+    location = sanitize_summary(raw_location if isinstance(raw_location, str) else "", 24)
 
     overall = item.get("overall") if isinstance(item.get("overall"), dict) else {}
     overall_decision = _overall_decision(item)
@@ -241,47 +293,79 @@ def card_content(item: dict) -> dict:
     eng_score_text = _score_text(item, "b")
     prod_score_text = _score_text(item, "a")
 
-    front_lines = []
-    if not item.get("title"):
-        front_lines.append(f"岗位摘要：{summary}")
-    front_lines.append(f"**{overall_label} · 工程轨 {eng_score_text} / 产品轨 {prod_score_text}**")
+    verdict = f"{overall_label}（工程 {eng_score_text} / 产品 {prod_score_text}）"
+    key_info = " · ".join(part for part in (salary, location, verdict) if part)
+    front_lines = [f"**{key_info}**"]
+
     if item.get("eval_status") == "NEEDS_REVIEW_TECH_ERROR":
-        reason = sanitize_summary(item.get("tech_error_reason"), 160) or "模型评估暂不可用，请人工核实"
+        raw_reason = item.get("tech_error_reason")
+        reason = (
+            sanitize_summary(raw_reason if isinstance(raw_reason, str) else "", 160)
+            or "模型评估暂不可用，请人工核实"
+        )
         front_lines.append(f"**技术复核原因**：{reason}")
 
+    job_duties = _clean_job_summary(item, overall)
+    if isinstance(job_duties, list):
+        front_lines.append("**工作内容**")
+        front_lines.extend(f"• {line}" for line in job_duties)
+    elif job_duties:
+        front_lines.append(f"**工作内容**：{job_duties}")
+
+    raw_fit = item.get("fit_summary") or overall.get("fit_summary")
+    fit = sanitize_summary(raw_fit if isinstance(raw_fit, str) else "", 80)
+    if fit:
+        front_lines.append(f"**适配结论**：{fit}")
+
     raw_risk = item.get("card_risk_line") or overall.get("card_risk_line")
-    risk = sanitize_summary(raw_risk if isinstance(raw_risk, str) else "", 300) or "请核实岗位要求"
+    risk = sanitize_summary(raw_risk if isinstance(raw_risk, str) else "", 100) or "请核实岗位要求"
     front_lines.append(f"**核心风险**：{risk}")
 
     pitch_angles = _clean_pitch_angles(item, overall)
-    if pitch_angles:
-        front_lines.append("**核心面试切入点**")
-        front_lines.extend(f"• {angle}" for angle in pitch_angles[:2])
-
     dimensions = _clean_dimensions(item)
     body_elements: list[dict] = [{"tag": "markdown", "content": "\n".join(front_lines)}]
     if dimensions or pitch_angles:
         body_elements.append(_build_collapsible_panel(dimensions, pitch_angles))
     body_elements.append(_build_action_columns(item))
+    if open_url_btn := _build_open_url_button(item.get("url")):
+        body_elements.append(open_url_btn)
     body_elements.append({
         "tag": "markdown",
-        "content": f"<font color='grey'>第 {item['decision_round']} 轮 · 仅记录意向，不会投递简历。</font>",
+        "content": f"<font color='grey'>第 {item['decision_round']} 轮 · 仅记录意向，不会投递简历</font>",
     })
 
     return {
         "schema": "2.0",
         "config": {"enable_forward": False, "update_multi": True},
         "header": {
-            "title": {"tag": "plain_text", "content": f"{company} · {role} · {salary}"},
+            "title": {"tag": "plain_text", "content": f"{company} · {role}"},
             "template": DECISION_TEMPLATES.get(overall_decision, "orange"),
         },
         "body": {"elements": body_elements},
     }
 
 
-def settled_card_content(job_id: str, decision_round: int, summary: str | None, decision: str) -> dict:
+def settled_card_content(
+    job_id: str,
+    decision_round: int,
+    summary: str | None,
+    decision: str,
+    url: str | None = None,
+) -> dict:
     label = CHOICES.get(decision, "已处理")
     clean = _card_summary(summary, job_id)
+    elements: list[dict] = [
+        {
+            "tag": "markdown",
+            "content": (
+                f"岗位摘要：{clean}\n"
+                f"岗位 {job_id[:8]} · 第 {decision_round} 轮\n"
+                f"审批结论：{label}（已锁定，不可重复操作；仅记录意向，不会投递简历）"
+            ),
+        }
+    ]
+    if open_url_btn := _build_open_url_button(url):
+        elements.append(open_url_btn)
     return {
         "schema": "2.0",
         "config": {"enable_forward": False, "update_multi": True},
@@ -289,18 +373,7 @@ def settled_card_content(job_id: str, decision_round: int, summary: str | None, 
             "title": {"tag": "plain_text", "content": f"HireGate · 已处理（{label}）"},
             "template": "green" if decision == "approved" else "grey",
         },
-        "body": {
-            "elements": [
-                {
-                    "tag": "markdown",
-                    "content": (
-                        f"岗位摘要：{clean}\n"
-                        f"岗位 {job_id[:8]} · 第 {decision_round} 轮\n"
-                        f"审批结论：{label}（已锁定，不可重复操作；仅记录意向，不会投递简历）"
-                    ),
-                }
-            ],
-        },
+        "body": {"elements": elements},
     }
 
 
@@ -554,7 +627,11 @@ class Worker:
         print(f"已记录 · {CHOICES[decision]}", flush=True)
         self.wake.set()
         updated = settled_card_content(
-            decided["job_id"], decided["decision_round"], decided.get("summary"), decision
+            decided["job_id"],
+            decided["decision_round"],
+            decided.get("summary"),
+            decision,
+            url=decided.get("url"),
         )
         return toast("success", "已记录「" + CHOICES[decision] + "」", card=updated)
 

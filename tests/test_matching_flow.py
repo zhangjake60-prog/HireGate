@@ -75,11 +75,12 @@ def test_no_key_tech_review_card(api, store, monkeypatch):
     item = api.post("/internal/cards/claim").json()
     card = feishu_worker.card_content(item)
     assert card["schema"] == "2.0" and "elements" not in card
-    assert card["header"]["title"]["content"] == "示例企业 · 应用工程师 · 14-25K"
+    assert card["header"]["title"]["content"] == "示例企业 · 应用工程师"
     assert card["header"]["template"] == "orange"
     text = card["body"]["elements"][0]["content"]
-    assert "**技术复核 · 工程轨 待复核 / 产品轨 待复核**" in text
+    assert text.splitlines()[0] == "**14-25K · 杭州 · 技术复核（工程 待复核 / 产品 待复核）**"
     assert "**技术复核原因**：未配置 LLM_API_KEY" in text and "命中证据" not in text
+    assert "**工作内容**：" in text and "**适配结论**" not in text
     assert "TECH_REVIEW" not in str(card)
     action_row = next(el for el in card["body"]["elements"] if el["tag"] == "column_set")
     assert "client_token" not in str(card) and len(action_row["columns"]) == 2
@@ -92,7 +93,10 @@ def test_pasted_header_and_salary_revision(api):
     text = "公司名称：示例企业\n职位名称：应用工程师\n月薪：14-25K\n" + TEXT
     submit(api, text=text, title="", company="", salary="", **FEISHU)
     card = feishu_worker.card_content(api.post("/internal/cards/claim").json())
-    assert card["header"]["title"]["content"] == "示例企业 · 应用工程师 · 14-25K"
+    assert card["header"]["title"]["content"] == "示例企业 · 应用工程师"
+    front = card["body"]["elements"][0]["content"]
+    assert front.splitlines()[0].startswith("**14-25K · 杭州 · ")
+    assert "**工作内容**：杭州 AI 应用开发" in front and "公司名称：" not in front
     before = submit(api)
     revised = submit(api, salary="8-11K")
     assert before["job_id"] == revised["job_id"] and before["task_id"] != revised["task_id"]
@@ -569,36 +573,122 @@ def test_store_take_card_passes_url_full_risk_and_public_dimensions_to_card(stor
         "岗位明确需要承接企业工作流搭建与客户验收迭代，"
         "需核实日常沟通驻场频率以及与研发团队协作边界，避免纯运维消耗。"
     )
+    data["overall"]["job_summary"] = [
+        "负责企业工作流需求调研与方案搭建",
+        "推进客户上线交付与持续验收迭代",
+        "使用 HTTP API 与编程基础完成集成",
+    ]
+    data["overall"]["fit_summary"] = "工作流交付与验收经验高度匹配，编程基础满足接口集成需求"
     data["overall"]["card_risk_line"] = long_risk
     data["overall"]["pitch_angles"] = [
         "展示 AI 工作流编排与异常处理实战",
         "强调客户需求调研到验收上线的闭环能力",
         "补充 HTTP API 集成调试经验",
+        "第四条切入点不应进入卡片",
     ]
     provider.return_value = model_response(json.dumps(data))
 
     job = store.submit(Submission(**JOB, url="https://example.com/jobs/123", **FEISHU), config.profile_version())
     item = store.take_card()
     assert item["url"] == "https://example.com/jobs/123"
+    assert item["location"] == "杭州"
+    assert item["job_summary"] == data["overall"]["job_summary"]
+    assert item["fit_summary"] == data["overall"]["fit_summary"]
     assert item["card_risk_line"] == long_risk
-    assert len(item["pitch_angles"]) == 3
+    assert len(item["pitch_angles"]) == 4
     assert len(item["dimensions"]) == 5
     for dim in item["dimensions"]:
         assert all(secret not in dim for secret in ("evidence_ids", "matched_max_level", "guardrail_audit"))
 
     card = feishu_worker.card_content(item)
+    assert card["header"]["title"]["content"] == "示例企业 · 应用工程师"
     front = card["body"]["elements"][0]["content"]
+    assert front.splitlines()[0].startswith("**14-25K · 杭州 · ")
+    assert "**工作内容**\n• 负责企业工作流需求调研与方案搭建" in front
+    assert f"**适配结论**：{data['overall']['fit_summary']}" in front
     assert f"**核心风险**：{long_risk}" in front and "…" not in front
+    assert "核心面试切入点" not in front
     panel = card["body"]["elements"][1]
     assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
+    assert panel["header"]["title"]["content"] == "**展开查看 5 维评分与面试提示**"
     assert "3. 补充 HTTP API 集成调试经验" in panel["elements"][-1]["content"]
+    assert "第四条切入点" not in panel["elements"][-1]["content"]
     action_row = card["body"]["elements"][2]
-    assert [col["elements"][0]["text"]["content"] for col in action_row["columns"]] == [
-        "加入待投", "暂不考虑", "查看原岗位"
-    ]
-    assert action_row["columns"][2]["elements"][0]["behaviors"][0]["default_url"] == "https://example.com/jobs/123"
+    assert action_row["tag"] == "column_set"
+    assert [col["elements"][0]["text"]["content"] for col in action_row["columns"]] == ["加入待投", "暂不考虑"]
+    open_url_btn = card["body"]["elements"][3]
+    assert open_url_btn["tag"] == "button" and open_url_btn["width"] == "fill" and open_url_btn["size"] == "small"
+    assert open_url_btn["text"]["content"] == "查看原岗位"
+    assert open_url_btn["behaviors"][0]["default_url"] == "https://example.com/jobs/123"
 
-    # Confirm take_table_write still succeeds when its query omits j.url
-    assert store.decide(item["approval_id"], 1, "ou_owner", "approved")
+    # Decide returns sanitized URL for settled card, and take_table_write still succeeds when its query omits j.url
+    decided = store.decide(item["approval_id"], 1, "ou_owner", "approved")
+    assert decided["url"] == "https://example.com/jobs/123"
+    settled = feishu_worker.settled_card_content(
+        decided["job_id"], decided["decision_round"], decided["summary"], decided["decision"], url=decided["url"]
+    )
+    assert [el["tag"] for el in settled["body"]["elements"]] == ["markdown", "button"]
+    assert settled["body"]["elements"][1]["behaviors"][0]["default_url"] == "https://example.com/jobs/123"
+
     table_item = store.take_table_write()
     assert table_item["url"] == "" and table_item["card_risk_line"] == long_risk
+
+
+def test_legacy_db_record_without_job_or_fit_summary_degrades_gracefully(store):
+    legacy_jd = (
+        "---\n"
+        "公司名称：旧版公司\n"
+        "职位名称：AI 交付顾问\n"
+        "月薪：16-24K\n"
+        "工作地点：杭州·西湖\n"
+        "负责企业级 AI 工作流搭建与客户上线验收，熟悉 Python 和接口集成。"
+        "联系人：王经理，手机：13987654321，邮箱：hr@example.org。\n"
+    )
+    job = store.submit(
+        Submission(company="", title="", location="", salary="", text=legacy_jd, **FEISHU),
+        config.profile_version(),
+    )
+    # Overwrite evaluations.result with a legacy eval.v1 JSON lacking job_summary and fit_summary.
+    legacy_result = {
+        "schema_version": "eval.v1",
+        "eval_status": "SCORED",
+        "salary": "16-24K",
+        "track_a_score": 76,
+        "track_a_decision": "APPLY",
+        "track_b_score": 82,
+        "track_b_decision": "STRONG_APPLY",
+        "matched_evidence_ids": ["EV-02"],
+        "evidence_levels": {"EV-02": "L4"},
+        "dimensions": [
+            {"dim_key": "ai_workflow_architecture", "jd_priority": "MUST", "evidence_status": "MATCHED",
+             "dim_score": 88, "evidence_ids": ["EV-02"], "matched_max_level": "L4",
+             "short_reason": "负责企业级 AI 工作流搭建", "gap_or_risk": ""},
+        ],
+        "overall": {
+            "card_risk_line": "需核实客户驻场交付周期",
+            "pitch_angles": ["突出企业工作流交付案例"],
+        },
+    }
+    with store.transaction(write=True) as db:
+        db.execute(
+            "UPDATE evaluations SET result=?, eval_status='SCORED', track_a_score=76, track_b_score=82, "
+            "track_a_decision='APPLY', track_b_decision='STRONG_APPLY' WHERE evaluation_id=?",
+            (json.dumps(legacy_result, ensure_ascii=False), job["task_id"]),
+        )
+
+    item = store.take_card()
+    assert item["location"] == "杭州·西湖"
+    assert item["fit_summary"] == ""
+    assert isinstance(item["job_summary"], str) and 0 < len(item["job_summary"]) <= 140
+    assert "负责企业级 AI 工作流搭建" in item["job_summary"]
+    assert all(meta not in item["job_summary"] for meta in ("旧版公司", "王经理", "13987654321", "hr@example.org"))
+
+    card = feishu_worker.card_content(item)
+    assert card["header"]["title"]["content"] == "旧版公司 · AI 交付顾问"
+    front = card["body"]["elements"][0]["content"]
+    assert front.splitlines()[0] == "**16-24K · 杭州·西湖 · 强烈推荐（工程 82分 / 产品 76分）**"
+    assert f"**工作内容**：{item['job_summary']}" in front
+    assert "**适配结论**" not in front
+    assert "**核心风险**：需核实客户驻场交付周期" in front
+    serialized = json.dumps(card, ensure_ascii=False)
+    assert all(secret not in serialized for secret in ("王经理", "13987654321", "hr@example.org", "EV-02"))

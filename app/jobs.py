@@ -1,5 +1,6 @@
 """Input and deterministic job identity. Keep submitted text untouched in SQLite."""
 
+from collections.abc import Callable
 import hashlib
 import json
 import re
@@ -34,6 +35,12 @@ SENSITIVE = re.compile(
     r"\b(?:client_token|token|secret|api[_-]?key|password|passwd|app_secret)\s*[：:=]\s*\S+)"
 )
 DIVIDER = re.compile(r"^[\s\-_=*~·•#]+$")
+METADATA_LINE = re.compile(
+    r"^[ \t*-]*(?:公司名称|公司|企业名称|岗位名称|职位名称|岗位|职位|"
+    r"薪资(?:范围)?|月薪|工资|待遇|工作地(?:点)?|办公地点|工作城市|工作地址|"
+    r"办公地址|所在城市|城市|base|招聘来源|原招聘来源|来源|链接|原始链接)[ \t]*[:：].*$",
+    re.I,
+)
 SUMMARY_MAX_LEN = 120
 
 
@@ -174,3 +181,47 @@ def job_summary(company: str = "", title: str = "", location: str = "", jd_text:
     else:
         combined = header or snippet
     return sanitize_summary(combined, max_len) or "岗位待审（正文已脱敏）"
+
+
+def trim_summary_lines(lines: list[str], *, max_items: int = 3, max_total: int = 120) -> list[str]:
+    """Keep up to max_items non-empty lines whose newline-joined length stays within max_total."""
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        if len(kept) >= max_items:
+            break
+        sep = 1 if kept else 0
+        remaining = max_total - used - sep
+        if remaining <= 0 or (kept and remaining < 6):
+            break
+        piece = sanitize_summary(line, remaining) if len(line) > remaining else line
+        if not piece:
+            continue
+        kept.append(piece)
+        used += sep + len(piece)
+    return kept
+
+
+def fallback_job_summary(
+    jd_text: str,
+    max_len: int = 140,
+    *,
+    cleaner: Callable[[str, int], str] = sanitize_summary,
+) -> str:
+    """Extract a compact duties summary from jd_text, skipping pure dividers and metadata headers."""
+    if not isinstance(jd_text, str) or not jd_text.strip():
+        return ""
+    substantive: list[str] = []
+    fallback: list[str] = []
+    for raw_line in jd_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or DIVIDER.match(stripped):
+            continue
+        cleaned = cleaner(stripped, max_len)
+        if not cleaned:
+            continue
+        fallback.append(cleaned)
+        if not METADATA_LINE.match(stripped):
+            substantive.append(cleaned)
+    chosen = substantive or fallback
+    return cleaner(" ".join(chosen), max_len) if chosen else ""

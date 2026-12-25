@@ -12,7 +12,17 @@ from uuid import uuid4
 
 from . import config, matcher
 from .evaluations import Lease, claim, freeze, prepare_evaluation, record_result, reserve, settle
-from .jobs import Submission, identify, job_summary, normalize, redact, safe_http_url, sanitize_summary
+from .jobs import (
+    Submission,
+    fallback_job_summary,
+    identify,
+    job_summary,
+    normalize,
+    redact,
+    safe_http_url,
+    sanitize_summary,
+    trim_summary_lines,
+)
 
 OWNER = "owner"
 ENV = "local"
@@ -85,12 +95,62 @@ def _public_dimension(dim: dict) -> dict:
     return item
 
 
+LOCATION_LABEL = re.compile(
+    r"(?im)^[ \t*-]*(?:工作地点|办公地点|工作城市|工作地址|办公地址|所在城市|城市|base)[ \t]*[:：][ \t]*([^\n|｜]+)"
+)
+PAREN_SITE = re.compile(
+    rf"[（(]\s*(?:[\u4e00-\u9fff]{{2,3}}省)?(({matcher.CITIES})市?(?:[·\-/\s][\u4e00-\u9fff]{{1,6}}|[\u4e00-\u9fff]{{1,4}}区)?)\s*[）)]",
+    re.I,
+)
+
+
+def _extract_location(row) -> str:
+    raw_loc = row["location"] if "location" in row.keys() else ""
+    if cleaned := public_text(raw_loc, 24):
+        return cleaned
+    jd_text = row["jd_text"] if "jd_text" in row.keys() else ""
+    if not isinstance(jd_text, str) or not jd_text:
+        return ""
+    if labeled := LOCATION_LABEL.search(jd_text):
+        if cleaned := public_text(labeled[1], 24):
+            return cleaned
+    if site := matcher.SITE.search(matcher.clean(jd_text)):
+        if cleaned := public_text(site.group(1), 24):
+            return cleaned
+    if paren := PAREN_SITE.search(jd_text[:120]):
+        if cleaned := public_text(paren.group(1), 24):
+            return cleaned
+    return ""
+
+
+def _extract_job_summary(overall: dict, jd_text: str) -> list[str] | str:
+    raw = overall.get("job_summary")
+    if isinstance(raw, list):
+        cleaned_items = [
+            text for item in raw
+            if isinstance(item, str) and (text := public_text(item, 120))
+        ]
+        if trimmed := trim_summary_lines(cleaned_items, max_items=3, max_total=120):
+            return trimmed
+    elif isinstance(raw, str) and raw.strip():
+        raw_lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if len(raw_lines) > 1:
+            cleaned_lines = [text for line in raw_lines if (text := public_text(line, 120))]
+            if trimmed := trim_summary_lines(cleaned_lines, max_items=3, max_total=120):
+                return "\n".join(trimmed)
+        elif cleaned := public_text(raw, 120):
+            return cleaned
+    return fallback_job_summary(jd_text, 140, cleaner=public_text)
+
+
 def decision_view(row) -> dict:
     """Only the compact public fields cross the API/Feishu boundary."""
+    jd_text = row["jd_text"] if "jd_text" in row.keys() else ""
+
     def header_field(key, labels, limit):
         value = row[key]
         if not value:
-            field = re.search(rf"(?m)^[ \t*-]*(?:{labels})[ \t]*[:：][ \t]*([^\n|｜]+)", row["jd_text"])
+            field = re.search(rf"(?m)^[ \t*-]*(?:{labels})[ \t]*[:：][ \t]*([^\n|｜]+)", jd_text)
             value = field[1] if field else ""
         return sanitize_summary(value, limit)
 
@@ -99,6 +159,7 @@ def decision_view(row) -> dict:
     badges = [f"{key}({levels[key]})" for key in result.get("matched_evidence_ids", []) if key in levels]
     overall = result.get("overall") if isinstance(result.get("overall"), dict) else {}
     risk_line = overall.get("card_risk_line", "")
+    raw_fit = overall.get("fit_summary")
     pitch_angles = [
         cleaned
         for angle in as_list(overall.get("pitch_angles"))
@@ -111,15 +172,18 @@ def decision_view(row) -> dict:
     ]
     raw_url = row["url"] if "url" in row.keys() else ""
     return {
-        "summary": job_summary(row["company"], row["title"], row["location"], row["jd_text"]),
+        "summary": job_summary(row["company"], row["title"], row["location"], jd_text),
         "company": header_field("company", "公司名称|公司|企业名称", 24),
         "title": header_field("title", "岗位名称|职位名称|岗位|职位", 36),
+        "location": _extract_location(row),
         "salary": sanitize_summary(result.get("salary") or row["salary"], 24),
         "url": safe_http_url(raw_url),
         "eval_status": result.get("eval_status"),
         "evidence_badges": badges,
         "tech_error_reason": result.get("tech_error_reason"),
-        "card_risk_line": sanitize_summary(risk_line if isinstance(risk_line, str) else "", 300),
+        "job_summary": _extract_job_summary(overall, jd_text),
+        "fit_summary": public_text(raw_fit, 80) if isinstance(raw_fit, str) else "",
+        "card_risk_line": public_text(risk_line, 100) if isinstance(risk_line, str) else "",
         "pitch_angles": pitch_angles,
         "dimensions": dimensions,
         **{f"track_{t}_{k}": result.get(f"track_{t}_{k}") for t in "ab" for k in ("score", "decision")},
@@ -558,7 +622,7 @@ class Store(JobReader):
             db.execute("""INSERT INTO outbox(approval_id,kind,client_token,status)
                           VALUES (?,'write_table',?,'QUEUED')""", (approval_id, str(uuid4())))
             job_row = db.execute(
-                "SELECT company,title,location,jd_text FROM jobs WHERE job_id=?", (row["job_id"],)
+                "SELECT company,title,location,url,jd_text FROM jobs WHERE job_id=?", (row["job_id"],)
             ).fetchone()
             summary = job_summary(job_row["company"], job_row["title"], job_row["location"], job_row["jd_text"])
             return {
@@ -567,6 +631,7 @@ class Store(JobReader):
                 "decision_round": decision_round,
                 "decided_at": now,
                 "summary": summary,
+                "url": safe_http_url(job_row["url"]),
             }
 
     def take_card(self):
