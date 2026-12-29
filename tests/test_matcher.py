@@ -16,20 +16,21 @@ def local_jds():
     return parse_jds(path)
 
 
-def response(scores=(95,) * 5):
-    return {
-        "schema_version": "eval.v1",
-        "dimensions": [
-            {"dim_key": key, "jd_priority": "MUST", "evidence_status": "MATCHED", "dim_score": score,
-             "evidence_ids": ["EV-01"], "matched_max_level": "L4", "short_reason": "有交付记录", "gap_or_risk": ""}
-            for key, score in zip(matcher.DIM_KEYS, scores, strict=True)
-        ],
-        "overall": {"card_risk_line": "核对岗位职责", "pitch_angles": []},
+def response(**overrides):
+    data = {
+        "schema_version": "eval.v2",
+        "decision": "STRONG_APPLY",
+        "work_summary": "搭建企业 AI 工作流并推进上线验收",
+        "watch_note": "",
+        "evidence_ids": ["EV-01"],
+        "hard_gap": False,
     }
+    data.update(overrides)
+    return data
 
 
 def score(data, text=""):
-    return matcher.score_extraction(json.dumps(data), text, matcher.run_pre_filter(text), PROFILE)
+    return matcher.score_extraction(json.dumps(data, ensure_ascii=False), text, matcher.run_pre_filter(text), PROFILE)
 
 
 def test_real_pre_filter(local_jds):
@@ -77,102 +78,171 @@ def test_structured_fields():
     assert matcher.run_pre_filter("负责应用设计", salary="9k-11k")["eval_status"] == "HARD_REJECTED"
 
 
-def test_audit_and_weights_by_key():
-    data = response((85, 80, 90, 30, 70))
-    data["dimensions"][3].update(evidence_ids=["EV-06", "EV-forged", "EV-06"],
-                                 short_reason="熟练手写生产级 Python/FastAPI/React 代码")
-    data["dimensions"].reverse()
-    data["overall"]["pitch_angles"] = ["具备生产级 n8n 工作流编排或运维经验"]
+def test_prompt_uses_compact_v2_schema_and_profile_projection():
+    prompt = matcher.system_prompt(PROFILE)
+    schema_section, _, profile_section = prompt.partition("\n事实档案\n")
+    assert all(token in schema_section for token in ("eval.v2", "work_summary", "watch_note", "hard_gap", "evidence_ids"))
+    assert all(token not in prompt for token in (
+        "dim_score", "fit_summary", "pitch_angles", "verifiable_artifacts",
+        "target_level_after_hiregate", "execution_mode", "project_or_org", "my_role",
+    ))
+    assert PROFILE["profile_version"] in profile_section
+    assert "forbidden_claims" in profile_section and "ai_boundary" in profile_section
+    full_profile_json = json.dumps(PROFILE, ensure_ascii=False, sort_keys=True)
+    assert len(profile_section) < len(full_profile_json) * 0.8
+
+    # Partial test profiles without optional metadata keys must serialize safely.
+    partial = matcher.system_prompt({"evidence_items": [{"evidence_id": "EV-01", "level": "L4"}]})
+    assert "EV-01" in partial and "eval.v2" in partial
+
+
+def test_audit_validates_evidence_and_redacts_forbidden_claims():
+    data = response(
+        decision="APPLY",
+        evidence_ids=["EV-06", "EV-forged", "EV-06", "EV-01"],
+        work_summary="熟练手写生产级 Python/FastAPI/React 代码",
+        watch_note="具备生产级 n8n 工作流编排或运维经验",
+    )
     result = score(data)
     audit = result["guardrail_audit"]
-    assert audit["invalid_evidence_ids"] == ["EV-forged"] and len(audit["forbidden_claim_hits"]) >= 2
-    d = result["dimensions"][1]
-    assert d["evidence_ids"] == ["EV-06"] and d["matched_max_level"] == "L2"
-    assert "熟练手写" not in d["short_reason"] and "生产级" not in str(result["overall"])
+    assert result["schema_version"] == "eval.v2"
+    assert result["eval_status"] == "SCORED"
+    assert result["dimensions"] == []
+    assert result["track_a_score"] is result["track_b_score"] is result["primary_score"] is result["score"] is None
+    assert (result["track_a_decision"], result["track_b_decision"]) == ("APPLY", "APPLY")
+    assert audit["invalid_evidence_ids"] == ["EV-forged"]
+    assert audit["l0_or_ev99_ids"] == []
+    assert audit["downgrades"] == []
+    assert len(audit["forbidden_claim_hits"]) >= 2
+    assert result["overall"] == {
+        "job_summary": "该表述超出证据范围，需人工核实",
+        "fit_summary": "",
+        "card_risk_line": "该表述超出证据范围，需人工核实",
+        "pitch_angles": [],
+    }
     assert result["matched_evidence_ids"] == ["EV-01", "EV-06"]
-    assert (result["track_a_score"], result["track_b_score"]) == (78, 69)
-    assert (result["track_a_decision"], result["track_b_decision"]) == ("STRONG_APPLY", "APPLY")
+    assert result["evidence_levels"] == {"EV-01": "L4", "EV-06": "L2"}
 
 
-def test_badges_rank_by_actual_level_then_id_and_keep_l1_in_dimensions():
-    data = response()
-    data["dimensions"][0].update(evidence_ids=["EV-21"])
-    data["dimensions"][1].update(evidence_status="PARTIAL_TRANSFERABLE",
-                                 evidence_ids=["EV-06", "EV-07", "EV-02", "EV-05", "EV-10", "EV-12", "EV-20"])
-    extra = {"evidence_id": "EV-20", "level": "L5", "forbidden_claims": []}
+def test_empty_watch_note_stays_empty_and_unscored_emits_v2():
+    for note in ("", "   "):
+        result = score(response(watch_note=note))
+        assert result["eval_status"] == "SCORED"
+        assert result["overall"]["card_risk_line"] == ""
+    omitted = response()
+    del omitted["watch_note"]
+    assert score(omitted)["overall"]["card_risk_line"] == ""
+
+    err = matcher.unscored(matcher.run_pre_filter(""), "测试错误")
+    assert err["schema_version"] == "eval.v2"
+    assert err["eval_status"] == matcher.TECH_ERROR
+    assert err["track_a_decision"] == err["track_b_decision"] == "TECH_REVIEW"
+    assert err["overall"]["job_summary"] == "" and err["overall"]["fit_summary"] == ""
+
+
+def test_badges_rank_by_actual_level_then_id_and_exclude_l0_and_l1():
+    extra_l5 = {"evidence_id": "EV-20", "level": "L5", "forbidden_claims": []}
     extra_l1 = {"evidence_id": "EV-21", "level": "L1", "forbidden_claims": []}
-    profile = {**PROFILE, "evidence_items": [*PROFILE["evidence_items"], extra, extra_l1]}
-    result = matcher.score_extraction(json.dumps(data), "", matcher.run_pre_filter(""), profile)
-    concept = result["dimensions"][0]
-    assert concept["evidence_ids"] == ["EV-21"] and concept["matched_max_level"] == "L1"
+    profile = {**PROFILE, "evidence_items": [*PROFILE["evidence_items"], extra_l5, extra_l1]}
+
+    data = response(evidence_ids=["EV-06", "EV-07", "EV-02", "EV-05", "EV-10", "EV-21", "EV-20", "EV-01"])
+    result = matcher.score_extraction(json.dumps(data, ensure_ascii=False), "", matcher.run_pre_filter(""), profile)
     assert result["matched_evidence_ids"] == ["EV-20", "EV-01", "EV-02", "EV-07", "EV-05", "EV-06", "EV-10"]
     assert set(result["evidence_levels"]) == set(result["matched_evidence_ids"])
+    assert "EV-21" not in result["evidence_levels"]
+    assert result["track_a_decision"] == "STRONG_APPLY"
+
+    with_l0 = response(evidence_ids=["EV-01", "EV-12"])
+    l0_result = matcher.score_extraction(json.dumps(with_l0, ensure_ascii=False), "", matcher.run_pre_filter(""), profile)
+    assert l0_result["matched_evidence_ids"] == ["EV-01"]
+    assert "EV-12" not in l0_result["evidence_levels"]
+    assert l0_result["guardrail_audit"]["l0_or_ev99_ids"] == ["EV-12"]
+    assert l0_result["track_a_decision"] == l0_result["track_b_decision"] == "SKIP"
 
 
-def test_must_missing_and_hard_gap():
-    data = response()
-    d = data["dimensions"][0]
-    d["evidence_ids"] = ["EV-FORGE"]
-    result = score(data)
-    assert result["dimensions"][0]["matched_max_level"] is None
-    assert result["dimensions"][0]["evidence_status"] == "EVIDENCE_MISSING"
-    assert result["track_a_score"] == 72 and result["track_b_score"] == 95
-    assert result["track_a_decision"] == result["track_b_decision"] == "REVIEW"
-    d.update(evidence_ids=["EV-99"], evidence_status="HARD_GAP")
-    result = score(data)
-    assert result["track_a_score"] == result["track_b_score"] == 44
-    assert result["track_a_decision"] == result["track_b_decision"] == "SKIP"
-    d["jd_priority"] = "PREFERRED"
-    assert score(data)["track_b_decision"] == "STRONG_APPLY"
-
-
-def test_real_deterministic_caps(local_jds):
-    for index, track, expected in [
-        (1, "a", 60),
-        (3, "a", 44), (3, "b", 44),
-        (4, "a", 55), (4, "b", 55),
-        (6, "a", 55), (6, "b", 55),
+def test_real_deterministic_downgrades(local_jds):
+    for index, expected_decision, expected_reason in [
+        (1, "REVIEW", "business_years"),
+        (3, "SKIP", "hard_backend_dev"),
+        (4, "REVIEW", "strict_coding"),
+        (6, "REVIEW", "strict_coding"),
     ]:
-        result = score(response(), local_jds[index - 1]["jd_text"])
-        assert result[f"track_{track}_score"] == expected
-        assert result[f"track_{track}_decision"] == ("SKIP" if expected == 44 else "REVIEW")
-        assert result[f"track_{track}_decision"] not in ("APPLY", "STRONG_APPLY")
+        result = score(response(decision="STRONG_APPLY"), local_jds[index - 1]["jd_text"])
+        assert result["track_a_score"] is result["track_b_score"] is None
+        assert result["track_a_decision"] == result["track_b_decision"] == expected_decision
+        assert expected_reason in result["guardrail_audit"]["downgrades"]
 
 
-def test_deterministic_caps_even_if_the_model_is_optimistic():
-    optional = "任职要求：负责产品设计。加分项：\n3年以上ERP实施经验\n独立手写算法，慢 SQL 调优。"
-    result = score(response(), optional)
-    assert result["track_a_score"] == result["track_b_score"] == 95
-    assert score(response(), "必须有三年以上 ToB 现场交付经验。")["track_a_score"] == 60
-    assert score(response(), "要求有3年及以上ERP系统实施经验。")["track_a_score"] == 60
-    k8s = score(response(), "要求独立运维 Kubernetes 生产集群。")
-    assert k8s["track_a_score"] == k8s["track_b_score"] == 44
-    assert score(response(), "加分项：独立运维 Kubernetes 生产集群。")["track_b_score"] == 95
+def test_deterministic_downgrades_and_optional_clause_exemption():
+    # Hard skip triggers force SKIP regardless of model optimism.
+    hard_gap = score(response(decision="STRONG_APPLY", hard_gap=True))
+    assert hard_gap["track_a_decision"] == hard_gap["track_b_decision"] == "SKIP"
+    assert "hard_gap" in hard_gap["guardrail_audit"]["downgrades"]
+
+    ev99 = score(response(decision="APPLY", evidence_ids=["EV-01", "EV-99"]))
+    assert ev99["track_a_decision"] == ev99["track_b_decision"] == "SKIP"
+    assert ev99["guardrail_audit"]["l0_or_ev99_ids"] == ["EV-99"]
+    assert "l0_or_ev99" in ev99["guardrail_audit"]["downgrades"]
+
+    k8s = score(response(decision="STRONG_APPLY"), "要求独立运维 Kubernetes 生产集群。")
+    assert k8s["track_a_decision"] == k8s["track_b_decision"] == "SKIP"
+    assert "hard_backend_dev" in k8s["guardrail_audit"]["downgrades"]
+
+    backend = score(response(decision="APPLY"), "要求计算机专业本科，具备3年以上后端开发经验。")
+    assert backend["track_a_decision"] == backend["track_b_decision"] == "SKIP"
+    assert "hard_backend_dev" in backend["guardrail_audit"]["downgrades"]
+
+    # Soft review triggers downgrade STRONG_APPLY/APPLY to REVIEW, never upgrading SKIP.
+    for text, reason in [
+        ("必须有三年以上 ToB 现场交付经验。", "business_years"),
+        ("要求有3年及以上ERP系统实施经验。", "business_years"),
+        ("要求独立手写算法，负责慢 SQL 调优。", "strict_coding"),
+    ]:
+        for optimistic in ("STRONG_APPLY", "APPLY"):
+            downgraded = score(response(decision=optimistic), text)
+            assert downgraded["track_a_decision"] == downgraded["track_b_decision"] == "REVIEW"
+            assert reason in downgraded["guardrail_audit"]["downgrades"]
+        kept_skip = score(response(decision="SKIP"), text)
+        assert kept_skip["track_a_decision"] == kept_skip["track_b_decision"] == "SKIP"
+        assert kept_skip["guardrail_audit"]["downgrades"] == []
+
+    # Optional/bonus sections must not trigger downgrades.
+    optional = "任职要求：负责产品设计。加分项：\n3年以上ERP实施经验\n独立手写算法，慢 SQL 调优。\n独立运维 Kubernetes 生产集群。"
+    exempt = score(response(decision="STRONG_APPLY"), optional)
+    assert exempt["track_a_decision"] == exempt["track_b_decision"] == "STRONG_APPLY"
+    assert exempt["guardrail_audit"]["downgrades"] == []
 
 
-def test_thresholds():
-    for value, decision in [(0, "SKIP"), (44, "SKIP"), (45, "REVIEW"), (61, "REVIEW"),
-                            (62, "APPLY"), (77, "APPLY"), (78, "STRONG_APPLY"), (100, "STRONG_APPLY")]:
-        result = score(response((value,) * 5))
-        assert result["track_a_decision"] == result["track_b_decision"] == decision
-
-
-def test_strict_schema_rejects_extra_scores_duplicates_wrong_types_and_unknowns():
-    for update in [{"dim_key": matcher.DIM_KEYS[1]}, {"dim_key": "total"}, {"dim_score": "90"},
-                   {"dim_score": True}, {"dim_score": 101}, {"jd_priority": "OPTIONAL"}, {"score": 100}]:
-        data = response()
-        data["dimensions"][0].update(update)
-        assert score(data)["eval_status"] == matcher.TECH_ERROR
-    for update in [{"dimensions": []}, {"primary_score": 100}, {"schema_version": "eval.v2"}]:
-        assert score({**response(), **update})["primary_score"] is None
+@pytest.mark.parametrize("update", [
+    {"schema_version": "eval.v1"},
+    {"decision": "MAYBE"},
+    {"work_summary": ""},
+    {"work_summary": "   \t\n"},
+    {"work_summary": "字" * 41},
+    {"watch_note": "字" * 41},
+    {"hard_gap": "true"},
+    {"hard_gap": 1},
+    {"evidence_ids": "EV-01"},
+    {"evidence_ids": [123]},
+    {"score": 100},
+    {"dimensions": []},
+])
+def test_strict_schema_rejects_invalid_v2_payloads(update):
+    result = score({**response(), **update})
+    assert result["eval_status"] == matcher.TECH_ERROR
+    assert result["track_a_decision"] == result["track_b_decision"] == "TECH_REVIEW"
+    assert result["primary_score"] is None
+    assert "eval.v2" in result["tech_error_reason"]
 
 
 def test_markdown_fenced_json_parses_as_scored():
-    payload = json.dumps(response(), ensure_ascii=False)
+    payload = json.dumps(response(decision="APPLY", watch_note="要求3年以上行业经验"), ensure_ascii=False)
     for wrapped in (f"```json\n{payload}\n```", f"  ```JSON\r\n{payload}\r\n```  ", f"```\n{payload}\n```"):
         result = matcher.score_extraction(wrapped, "", matcher.run_pre_filter(""), PROFILE)
         assert result["eval_status"] == "SCORED"
-        assert result["track_a_score"] == result["track_b_score"] == 95
+        assert result["track_a_decision"] == result["track_b_decision"] == "APPLY"
+        assert result["track_a_score"] is result["track_b_score"] is None
+        assert result["overall"]["card_risk_line"] == "要求3年以上行业经验"
 
 
 def test_config_default_timeout_and_dotenv_call_limit(tmp_path, monkeypatch):
@@ -182,60 +252,3 @@ def test_config_default_timeout_and_dotenv_call_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_BUDGET_CALLS", "placeholder")
     monkeypatch.delenv("LLM_BUDGET_CALLS")
     assert config.llm_call_limit() == 12
-
-
-def test_overall_job_summary_fit_summary_schema_and_audit():
-    schema = matcher.Extraction.model_json_schema()
-    overall_props = schema["$defs"]["Overall"]["properties"]
-    assert "job_summary" in overall_props and "fit_summary" in overall_props
-    unscored_overall = matcher.unscored(matcher.run_pre_filter(""), "测试错误")["overall"]
-    assert unscored_overall["job_summary"] == "" and unscored_overall["fit_summary"] == ""
-
-    # Legacy overall omitting job_summary/fit_summary still validates with empty defaults
-    legacy = score(response())
-    assert legacy["eval_status"] == "SCORED"
-    assert legacy["overall"]["job_summary"] == "" and legacy["overall"]["fit_summary"] == ""
-
-    # List job_summary: caps to <=3 items & <=120 chars total, audits forbidden claims
-    data = response()
-    data["overall"] = {
-        "job_summary": [
-            "负责企业级多智能体工作流编排设计与工具调用链路稳定性建设" * 2,
-            "熟练手写生产级 Python 代码并推进项目交付验收",
-            "维护接口文档与业务团队协同验收上线",
-            "第四条超出数量限制",
-        ],
-        "fit_summary": "工作流与交付验收经验高度匹配" * 5,  # >80 chars, <=200 soft limit
-        "card_risk_line": "需核实岗位实际驻场频率与线上高并发架构职责边界" * 3,  # >100 chars, <=160 limit
-        "pitch_angles": [],
-    }
-    audited = score(data)
-    assert audited["eval_status"] == "SCORED"
-    js = audited["overall"]["job_summary"]
-    assert isinstance(js, list) and 1 <= len(js) <= 3
-    assert len("\n".join(js)) <= 120
-    assert "熟练手写" not in "\n".join(js)
-    assert "该表述超出证据范围，需人工核实" in js
-    assert audited["guardrail_audit"]["forbidden_claim_hits"]
-    assert len(audited["overall"]["fit_summary"]) <= 80
-    assert len(audited["overall"]["card_risk_line"]) <= 100
-
-    # Empty list job_summary normalizes to ""
-    empty_list = response()
-    empty_list["overall"]["job_summary"] = ["", "   "]
-    assert score(empty_list)["overall"]["job_summary"] == ""
-
-    # Multi-line string job_summary: bounds to <=3 lines & <=120 chars and catches cross-line forbidden claims
-    multiline = response()
-    multiline["overall"]["job_summary"] = "负责搭建工作流\n负责客户交付验收\n负责接口测试\n多余第四行"
-    multi_out = score(multiline)["overall"]["job_summary"]
-    assert isinstance(multi_out, str) and len(multi_out.splitlines()) == 3 and len(multi_out) <= 120
-    assert "多余第四行" not in multi_out
-
-    cross_line = response()
-    cross_line["overall"]["job_summary"] = "要求熟练手写\n生产级 Python/FastAPI/React 代码"
-    cross_line["overall"]["fit_summary"] = "具备生产级 n8n 工作流编排经验"
-    cross_out = score(cross_line)
-    assert cross_out["overall"]["job_summary"] == "该表述超出证据范围，需人工核实"
-    assert cross_out["overall"]["fit_summary"] == "该表述超出证据范围，需人工核实"
-    assert len(cross_out["guardrail_audit"]["forbidden_claim_hits"]) >= 2

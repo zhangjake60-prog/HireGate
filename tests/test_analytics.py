@@ -29,15 +29,46 @@ def get(api, path="jobs", **params):
 def scored(monkeypatch):
     def extract(job, profile, cfg):
         data = json.loads(mock_extraction(job.text, profile))
-        for dim in data["dimensions"]:
-            dim["dim_score"] = 90
-        data["dimensions"][3].update(jd_priority="MUST", evidence_status="EVIDENCE_MISSING", evidence_ids=[], dim_score=40,
-                                     gap_or_risk="K8s  运维。" if job.title == HIDDEN else "Ｋ８Ｓ 运维")
-        data["overall"]["card_risk_line"] = "核对年限。" + PRIVATE[:100]
-        return json.dumps(data)
+        data["decision"] = "REVIEW"
+        data["evidence_ids"] = ["EV-01", "EV-02", "EV-03"]
+        data["watch_note"] = "核对年限，HR：张小华，13987654321"
+        return json.dumps(data, ensure_ascii=False)
 
     monkeypatch.setattr(matcher, "request_extraction", extract)
     monkeypatch.setattr(config, "llm_config", lambda: config.LLMConfig(api_key="fake"))
+
+
+def _seed_legacy_v1(store, task_id, *, a_score=72, b_score=85, gap="K8s  运维。", extra_gap=None):
+    dims = [
+        {"dim_key": "ai_workflow_architecture", "jd_priority": "MUST",
+         "evidence_status": "HARD_GAP" if extra_gap else "MATCHED",
+         "dim_score": 15 if extra_gap else 90, "evidence_ids": ["EV-02"], "matched_max_level": "L4",
+         "short_reason": "负责工作流", "gap_or_risk": extra_gap or ""},
+        {"dim_key": "engineering_stack_fit", "jd_priority": "MUST", "evidence_status": "EVIDENCE_MISSING",
+         "dim_score": 40, "evidence_ids": [], "matched_max_level": None,
+         "short_reason": "要求运维", "gap_or_risk": gap},
+    ]
+    payload = {
+        "schema_version": "eval.v1",
+        "eval_status": "SCORED",
+        "salary": "",
+        "track_a_score": a_score,
+        "track_a_decision": "REVIEW",
+        "track_b_score": b_score,
+        "track_b_decision": "REVIEW",
+        "matched_evidence_ids": ["EV-01", "EV-02", "EV-03", "EV-10", "EV-99"],
+        "evidence_levels": {"EV-01": "L4", "EV-02": "L4", "EV-03": "L4", "EV-10": "L1", "EV-99": "L0"},
+        "dimensions": dims,
+        "overall": {"card_risk_line": "核对年限", "pitch_angles": []},
+        "guardrail_audit": {"caps": {"track_a": a_score}},
+    }
+    with store.transaction(write=True) as db:
+        db.execute(
+            "UPDATE evaluations SET eval_config_version='eval.v1', result=?, eval_status='SCORED', "
+            "track_a_score=?, track_b_score=?, track_a_decision='REVIEW', track_b_decision='REVIEW' "
+            "WHERE evaluation_id=?",
+            (json.dumps(payload, ensure_ascii=False), a_score, b_score, task_id),
+        )
 
 
 def assert_clean(value):
@@ -95,15 +126,19 @@ def test_auth_pagination_scope_and_redaction(api, store, scored):
     assert api.get(BASE + "tasks/" + foreign["task_id"] + "?view=brief").status_code == 404
 
 
-def test_sql_filters_before_paging_and_bounds(api, scored):
+def test_sql_filters_before_paging_and_bounds(api, store, scored):
     submit(api, "pending", is_complete=False)
     submit(api, "skip", salary="8-11K")
-    good = submit(api, "good")
-    assert get(api, limit=1, eval_status="SCORED")["items"][0]["job_id"] == good["job_id"]
+    good_v2 = submit(api, "good-v2")
+    legacy_v1 = submit(api, "legacy-v1")
+    _seed_legacy_v1(store, legacy_v1["task_id"], a_score=72, b_score=85)
+    assert get(api, limit=1, eval_status="SCORED")["items"][0]["job_id"] == good_v2["job_id"]
+    assert len(get(api, eval_status="SCORED")["items"]) == 2
     assert get(api, status="pending_content")["items"][0]["eval_status"] is None
+    # Historical eval.v1 integer scores remain filterable; eval.v2 NULL scores never break SQL filters.
     assert get(api, min_score=73, track="a")["items"] == []
     assert get(api, min_score=73, track="b") == get(api, min_score=73)
-    assert len(get(api, min_score=73)["items"]) == 1
+    assert [i["job_id"] for i in get(api, min_score=73)["items"]] == [legacy_v1["job_id"]]
     assert get(api, track="a", min_score=72)["items"][0]["track_a_score"] == 72
     assert not get(api, status="approved", min_score=0)["items"]
     for params in [{"limit": 51}, {"limit": 0}, {"cursor": "!!!!"}, {"cursor": "AAAAAAAAAAA"},
@@ -114,39 +149,40 @@ def test_sql_filters_before_paging_and_bounds(api, scored):
 
 def test_market_counts_active_only_and_handles_old_results(api, store, scored):
     old = submit(api, "change")
-    current = submit(api, "change", text=TEXT + "还负责写测试用例。")
-    assert current["task_id"] != old["task_id"]
+    current_v1 = submit(api, "change", text=TEXT + "还负责写测试用例。")
+    assert current_v1["task_id"] != old["task_id"]
     assert api.get(BASE + "tasks/" + old["task_id"] + "?view=brief").status_code == 404
-    submit(api, "backend", title="AI 后端研发工程师")
+    backend_v1 = submit(api, "backend", title="AI 后端研发工程师")
+    v2_job = submit(api, "v2-role", title="AI 工作流顾问")
     submit(api, "reject", salary="8-10K")
-    for i, payload in enumerate((None, '{"score":null}', '{broken', '[]', '{"schema_version":"eval.v1"}')):
+    for i, payload in enumerate((None, '{"score":null}', '{broken', '[]',
+                                 '{"schema_version":"eval.v1"}', '{"schema_version":"eval.v2"}')):
         job = submit(api, f"old{i}")
         with store.transaction(write=True) as db:
             db.execute("UPDATE evaluations SET result=? WHERE evaluation_id=?", (payload, job["task_id"]))
-    with store.transaction(write=True) as db:
-        eid = current["task_id"]
-        data = json.loads(db.execute("SELECT result FROM evaluations WHERE evaluation_id=?", (eid,)).fetchone()[0])
-        data["evidence_levels"].update({"EV-10": "L1", "EV-99": "L0"})
-        data["matched_evidence_ids"].extend(["EV-01", "EV-10", "EV-99"])
-        data["dimensions"][0].update(evidence_status="HARD_GAP", gap_or_risk="缺客户交付")
-        db.execute("UPDATE evaluations SET result=? WHERE evaluation_id=?", (json.dumps(data), eid))
+    _seed_legacy_v1(store, current_v1["task_id"], gap="K8s  运维。", extra_gap="缺客户交付")
+    _seed_legacy_v1(store, backend_v1["task_id"], gap="Ｋ８Ｓ 运维")
     report = get(api, "analytics/market")
     assert report == get(api, "analytics/market")
     assert report["totals"] == {
-        "jobs": 8, "status": {"pending_approval": 8}, "origin_source": {"手动": 8},
-        "eval_status": {"SCORED": 2, "HARD_REJECTED": 1}, "track_a_decision": {"REVIEW": 2, "SKIP": 1},
-        "track_b_decision": {"REVIEW": 2, "SKIP": 1},
+        "jobs": 10, "status": {"pending_approval": 10}, "origin_source": {"手动": 10},
+        "eval_status": {"SCORED": 3, "HARD_REJECTED": 1}, "track_a_decision": {"REVIEW": 3, "SKIP": 1},
+        "track_b_decision": {"REVIEW": 3, "SKIP": 1},
     }
     assert report["hard_reject_breakdown"] == {"月薪上限低于 12000 元": 1}
-    assert report["evidence_hit_frequency"] == {"EV-01": 2, "EV-02": 2, "EV-03": 2}
+    assert report["evidence_hit_frequency"] == {"EV-01": 3, "EV-02": 3, "EV-03": 3}
     assert report["top_missing_skills"] == [
         {"dim_key": "engineering_stack_fit", "gap_or_risk": "k8s 运维", "count": 2},
         {"dim_key": "track_a", "gap_or_risk": "封顶 72 分（必需项证据不足）", "count": 2},
         {"dim_key": "ai_workflow_architecture", "gap_or_risk": "缺客户交付", "count": 1},
     ]
-    assert [r["title"] for r in report["hidden_ai_roles"]] == [HIDDEN]
-    assert len(get(api, eval_status="SCORED")["items"]) == 2
-    for item in get(api)["items"][3:]:
+    assert [r["title"] for r in report["hidden_ai_roles"]] == [HIDDEN, "AI 工作流顾问"]
+    scored_items = get(api, eval_status="SCORED")["items"]
+    assert len(scored_items) == 3
+    v2_item = next(item for item in scored_items if item["job_id"] == v2_job["job_id"])
+    assert v2_item["track_a_score"] is v2_item["track_b_score"] is None
+    assert v2_item["track_a_decision"] == v2_item["track_b_decision"] == "REVIEW"
+    for item in get(api)["items"][4:]:
         assert item["eval_status"] is None and item["matched_evidence_ids"] == []
 
 

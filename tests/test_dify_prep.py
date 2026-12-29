@@ -22,8 +22,8 @@ NAMES = {prep.PROFILE_MD, prep.JOBS_MD, "dify_rag_eval_20.json", "dify_rag_eval_
 def seed(store, monkeypatch):
     def extract(job, profile, cfg):
         result = json.loads(mock_extraction(job.text, profile))
-        result["overall"].update(card_risk_line="核对项目规模。" + PRIVATE)
-        return json.dumps(result)
+        result["watch_note"] = "核对项目规模，HR：林新，13912345678"
+        return json.dumps(result, ensure_ascii=False)
 
     monkeypatch.setattr(config, "llm_config", lambda: config.LLMConfig(api_key="fake"))
     monkeypatch.setattr(matcher, "request_extraction", extract)

@@ -71,6 +71,7 @@ def test_no_key_tech_review_card(api, store, monkeypatch):
     job = submit(api, **FEISHU)
     task = get_task(api, job)
     assert task["eval_status"] == matcher.TECH_ERROR and "LLM_API_KEY" in task["tech_error_reason"]
+    assert task["result"]["schema_version"] == "eval.v2"
     assert task["track_a_score"] is task["track_b_score"] is task["result"]["score"] is None
     item = api.post("/internal/cards/claim").json()
     card = feishu_worker.card_content(item)
@@ -78,9 +79,9 @@ def test_no_key_tech_review_card(api, store, monkeypatch):
     assert card["header"]["title"]["content"] == "示例企业 · 应用工程师"
     assert card["header"]["template"] == "orange"
     text = card["body"]["elements"][0]["content"]
-    assert text.splitlines()[0] == "**14-25K · 杭州 · 技术复核（工程 待复核 / 产品 待复核）**"
-    assert "**技术复核原因**：未配置 LLM_API_KEY" in text and "命中证据" not in text
-    assert "**工作内容**：" in text and "**适配结论**" not in text
+    assert text.splitlines()[0] == "**14-25K · 杭州 · 评估异常**"
+    assert "**原因**：未配置 LLM_API_KEY" in text and "命中证据" not in text
+    assert "**工作**：" in text and "**适配结论**" not in text
     assert "TECH_REVIEW" not in str(card)
     action_row = next(el for el in card["body"]["elements"] if el["tag"] == "column_set")
     assert "client_token" not in str(card) and len(action_row["columns"]) == 2
@@ -96,7 +97,7 @@ def test_pasted_header_and_salary_revision(api):
     assert card["header"]["title"]["content"] == "示例企业 · 应用工程师"
     front = card["body"]["elements"][0]["content"]
     assert front.splitlines()[0].startswith("**14-25K · 杭州 · ")
-    assert "**工作内容**：杭州 AI 应用开发" in front and "公司名称：" not in front
+    assert "**工作**：杭州 AI 应用开发" in front and "公司名称：" not in front
     before = submit(api)
     revised = submit(api, salary="8-11K")
     assert before["job_id"] == revised["job_id"] and before["task_id"] != revised["task_id"]
@@ -121,16 +122,21 @@ def test_live_config_guarded_public_payload_and_bitable(api, store, provider, mo
     assert payload["model"] == "custom-model" and payload["temperature"] == 0.25
     system, user = payload["messages"]
     assert system == provider.call_args.kwargs["json"]["messages"][0]
-    assert all(k in system["content"] for k in ("v1.3-20261222", "eval.v1", "forbidden_claims", "L5"))
+    assert all(k in system["content"] for k in ("v1.3-20261222", "eval.v2", "forbidden_claims", "L5"))
     assert all(k not in user["content"] for k in ("张三", "13987654321", "private", "test-key"))
     task = get_task(api, job)
     assert task["eval_status"] == "SCORED"
+    assert task["result"]["schema_version"] == "eval.v2"
+    assert task["result"]["dimensions"] == []
+    assert task["track_a_score"] is task["track_b_score"] is task["result"]["score"] is None
     for key in ("track_a_score", "track_b_score", "track_a_decision", "track_b_decision", "matched_evidence_ids"):
         assert task[key] == task["result"][key]
     assert submit(api, **FEISHU, text=TEXT + " 另一个岗位")["task_id"] == another["task_id"]
     assert provider.call_count == 2
     card = feishu_worker.card_content(api.post("/internal/cards/claim").json())
     assert card["schema"] == "2.0"
+    front = card["body"]["elements"][0]["content"]
+    assert "**工作**：" in front and "**留意**：" not in front
     assert all(token not in str(card) for token in (
         "EV-", "命中证据", "client_token", "guardrail_audit", "short_reason", "test-key",
         "STRONG_APPLY", "APPLY", "REVIEW", "SKIP", "MATCHED", "PARTIAL_TRANSFERABLE",
@@ -155,7 +161,8 @@ def test_live_config_guarded_public_payload_and_bitable(api, store, provider, mo
     assert fields["投递进度"] == "待投递" and fields["HR与面试反馈"] == "约周三沟通"
     assert "EV-06(L2)" in fields["命中证据"]
     for track in "ab":
-        assert fields[f"赛道{track.upper()}结论"] == f"{task[f'track_{track}_decision']}({task[f'track_{track}_score']})"
+        assert fields[f"赛道{track.upper()}结论"] == task[f"track_{track}_decision"]
+        assert "待复核" not in fields[f"赛道{track.upper()}结论"]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "http", "bad_json", "bad_envelope", "schema"])
@@ -169,7 +176,7 @@ def test_provider_errors_do_not_zero_or_retry(api, store, provider, failure):
     elif failure == "bad_envelope":
         provider.return_value = httpx.Response(200, request=httpx.Request("POST", "https://example.org"), json={"choices": []})
     else:
-        provider.return_value = model_response('{"schema_version":"eval.v1","score":100}')
+        provider.return_value = model_response('{"schema_version":"eval.v2","score":100}')
     job = submit(api)
     task = get_task(api, job)
     assert task["eval_status"] == matcher.TECH_ERROR and task["tech_error_reason"]
@@ -431,7 +438,7 @@ def test_startup_reconciles_expired_llm_once_and_keeps_hold(api, store, provider
         assert task["track_a_score"] is task["track_b_score"] is None
         assert task["track_a_decision"] == task["track_b_decision"] == "TECH_REVIEW"
         result = task["result"]
-        assert result["schema_version"] == "eval.v1" and result["score"] is result["primary_score"] is None
+        assert result["schema_version"] == "eval.v2" and result["score"] is result["primary_score"] is None
         for key in ("eval_status", "tech_error_reason", "track_a_score", "track_b_score",
                     "track_a_decision", "track_b_decision", "matched_evidence_ids"):
             assert task[key] == result[key]
@@ -509,22 +516,23 @@ def test_n8n_returns_before_model_and_enqueues_once_for_first_allowed(api, store
     provider.assert_called_once()
 
 
-@pytest.mark.parametrize("scores,a,b", [
-    ((40, 40, 100, 0, 40), "REVIEW", "SKIP"),
-    ((40, 40, 0, 100, 40), "SKIP", "REVIEW"),
-    ((65,) * 5, "APPLY", "APPLY"),
-    ((90,) * 5, "STRONG_APPLY", "STRONG_APPLY"),
-    ((40,) * 5, "SKIP", "SKIP"),
+@pytest.mark.parametrize("decision,hard_gap,expected", [
+    ("REVIEW", False, "REVIEW"),
+    ("APPLY", False, "APPLY"),
+    ("STRONG_APPLY", False, "STRONG_APPLY"),
+    ("SKIP", False, "SKIP"),
+    ("STRONG_APPLY", True, "SKIP"),
 ])
-def test_n8n_card_filter_uses_either_track(store, provider, scores, a, b):
+def test_n8n_card_filter_uses_v2_decision(store, provider, decision, hard_gap, expected):
     data = json.loads(calibration.mock_extraction(TEXT, config.load_profile()))
-    for dim, score in zip(data["dimensions"], scores, strict=True):
-        dim["dim_score"] = score
-    provider.return_value = model_response(json.dumps(data))
+    data.update(decision=decision, hard_gap=hard_gap)
+    provider.return_value = model_response(json.dumps(data, ensure_ascii=False))
     job = store.submit(Submission(**JOB, channel="n8n"), config.profile_version())
     task = store.get_task(job["task_id"])
-    assert task["status"] == "completed" and (task["track_a_decision"], task["track_b_decision"]) == (a, b)
-    if a == b == "SKIP":
+    assert task["status"] == "completed"
+    assert task["track_a_score"] is task["track_b_score"] is None
+    assert (task["track_a_decision"], task["track_b_decision"]) == (expected, expected)
+    if expected == "SKIP":
         assert job["status"] == "rejected" and not job["approval_id"]
         with store.transaction() as db:
             assert db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
@@ -567,56 +575,50 @@ def test_n8n_tech_review_and_empty_allowlist(api, store, monkeypatch):
         assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 1
 
 
-def test_store_take_card_passes_url_full_risk_and_public_dimensions_to_card(store, provider):
-    data = json.loads(calibration.mock_extraction(TEXT, config.load_profile()))
-    long_risk = (
-        "岗位明确需要承接企业工作流搭建与客户验收迭代，"
-        "需核实日常沟通驻场频率以及与研发团队协作边界，避免纯运维消耗。"
-    )
-    data["overall"]["job_summary"] = [
-        "负责企业工作流需求调研与方案搭建",
-        "推进客户上线交付与持续验收迭代",
-        "使用 HTTP API 与编程基础完成集成",
-    ]
-    data["overall"]["fit_summary"] = "工作流交付与验收经验高度匹配，编程基础满足接口集成需求"
-    data["overall"]["card_risk_line"] = long_risk
-    data["overall"]["pitch_angles"] = [
-        "展示 AI 工作流编排与异常处理实战",
-        "强调客户需求调研到验收上线的闭环能力",
-        "补充 HTTP API 集成调试经验",
-        "第四条切入点不应进入卡片",
-    ]
-    provider.return_value = model_response(json.dumps(data))
+def test_store_take_card_passes_v2_fields_and_two_row_actions_to_card(store, provider):
+    risk = "需核实日常驻场频率与研发边界"
+    data = {
+        "schema_version": "eval.v2",
+        "decision": "STRONG_APPLY",
+        "work_summary": "负责企业工作流需求调研与方案搭建",
+        "watch_note": risk,
+        "evidence_ids": ["EV-02", "EV-06"],
+        "hard_gap": False,
+    }
+    provider.return_value = model_response(json.dumps(data, ensure_ascii=False))
 
-    job = store.submit(Submission(**JOB, url="https://example.com/jobs/123", **FEISHU), config.profile_version())
+    job = store.submit(
+        Submission(
+            **{**JOB, "company": "湖州云梯科技有限公司（100-499人，B轮）"},
+            url="https://example.com/jobs/123",
+            **FEISHU,
+        ),
+        config.profile_version(),
+    )
     item = store.take_card()
     assert item["url"] == "https://example.com/jobs/123"
     assert item["location"] == "杭州"
-    assert item["job_summary"] == data["overall"]["job_summary"]
-    assert item["fit_summary"] == data["overall"]["fit_summary"]
-    assert item["card_risk_line"] == long_risk
-    assert len(item["pitch_angles"]) == 4
-    assert len(item["dimensions"]) == 5
-    for dim in item["dimensions"]:
-        assert all(secret not in dim for secret in ("evidence_ids", "matched_max_level", "guardrail_audit"))
+    assert item["company"] == "湖州云梯科技有限公司（100-499人，B轮）"
+    assert item["job_summary"] == "负责企业工作流需求调研与方案搭建"
+    assert item["fit_summary"] == ""
+    assert item["card_risk_line"] == risk
+    assert item["pitch_angles"] == []
+    assert item["dimensions"] == []
+    assert item["track_a_score"] is item["track_b_score"] is None
 
     card = feishu_worker.card_content(item)
-    assert card["header"]["title"]["content"] == "示例企业 · 应用工程师"
+    assert card["header"]["title"]["content"] == "湖州云梯科技有限公司 · 应用工程师"
     front = card["body"]["elements"][0]["content"]
-    assert front.splitlines()[0].startswith("**14-25K · 杭州 · ")
-    assert "**工作内容**\n• 负责企业工作流需求调研与方案搭建" in front
-    assert f"**适配结论**：{data['overall']['fit_summary']}" in front
-    assert f"**核心风险**：{long_risk}" in front and "…" not in front
-    assert "核心面试切入点" not in front
-    panel = card["body"]["elements"][1]
-    assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
-    assert panel["header"]["title"]["content"] == "**展开查看 5 维评分与面试提示**"
-    assert "3. 补充 HTTP API 集成调试经验" in panel["elements"][-1]["content"]
-    assert "第四条切入点" not in panel["elements"][-1]["content"]
-    action_row = card["body"]["elements"][2]
-    assert action_row["tag"] == "column_set"
+    assert front.splitlines() == [
+        "**14-25K · 杭州 · 优先投**",
+        "**工作**：负责企业工作流需求调研与方案搭建",
+        "**留意**：需核实日常驻场频率与研发边界",
+    ]
+    assert all(token not in str(card) for token in ("面试提示", "切入点", "适配结论", "collapsible_panel", "EV-02"))
+    assert [el["tag"] for el in card["body"]["elements"]] == ["markdown", "column_set", "button"]
+    action_row = card["body"]["elements"][1]
     assert [col["elements"][0]["text"]["content"] for col in action_row["columns"]] == ["加入待投", "暂不考虑"]
-    open_url_btn = card["body"]["elements"][3]
+    open_url_btn = card["body"]["elements"][2]
     assert open_url_btn["tag"] == "button" and open_url_btn["width"] == "fill" and open_url_btn["size"] == "small"
     assert open_url_btn["text"]["content"] == "查看原岗位"
     assert open_url_btn["behaviors"][0]["default_url"] == "https://example.com/jobs/123"
@@ -628,10 +630,21 @@ def test_store_take_card_passes_url_full_risk_and_public_dimensions_to_card(stor
         decided["job_id"], decided["decision_round"], decided["summary"], decided["decision"], url=decided["url"]
     )
     assert [el["tag"] for el in settled["body"]["elements"]] == ["markdown", "button"]
+    assert settled["body"]["elements"][1]["text"]["content"] == "查看原岗位"
     assert settled["body"]["elements"][1]["behaviors"][0]["default_url"] == "https://example.com/jobs/123"
 
     table_item = store.take_table_write()
-    assert table_item["url"] == "" and table_item["card_risk_line"] == long_risk
+    assert table_item["url"] == "" and table_item["card_risk_line"] == risk
+    assert feishu_worker._track(table_item, "a") == "STRONG_APPLY"
+
+    # Empty watch_note end-to-end omits line 3 on the card.
+    provider.return_value = model_response(json.dumps({**data, "watch_note": ""}, ensure_ascii=False))
+    store.submit(Submission(**{**JOB, "text": TEXT + " 无额外风险。"}, **FEISHU), config.profile_version())
+    clean_card = feishu_worker.card_content(store.take_card())
+    assert clean_card["body"]["elements"][0]["content"].splitlines() == [
+        "**14-25K · 杭州 · 优先投**",
+        "**工作**：负责企业工作流需求调研与方案搭建",
+    ]
 
 
 def test_legacy_db_record_without_job_or_fit_summary_degrades_gracefully(store):
@@ -686,9 +699,11 @@ def test_legacy_db_record_without_job_or_fit_summary_degrades_gracefully(store):
     card = feishu_worker.card_content(item)
     assert card["header"]["title"]["content"] == "旧版公司 · AI 交付顾问"
     front = card["body"]["elements"][0]["content"]
-    assert front.splitlines()[0] == "**16-24K · 杭州·西湖 · 强烈推荐（工程 82分 / 产品 76分）**"
-    assert f"**工作内容**：{item['job_summary']}" in front
+    assert front.splitlines()[0] == "**16-24K · 杭州·西湖 · 优先投**"
+    assert "**工作**：负责企业级 AI 工作流搭建与客户上线验收" in front
     assert "**适配结论**" not in front
-    assert "**核心风险**：需核实客户驻场交付周期" in front
+    assert "**留意**：需核实客户驻场交付周期" in front
+    assert feishu_worker._track(item, "a") == "APPLY(76)"
+    assert feishu_worker._track(item, "b") == "STRONG_APPLY(82)"
     serialized = json.dumps(card, ensure_ascii=False)
     assert all(secret not in serialized for secret in ("王经理", "13987654321", "hr@example.org", "EV-02"))

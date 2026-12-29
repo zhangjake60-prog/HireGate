@@ -26,7 +26,8 @@ from .jobs import (
 
 OWNER = "owner"
 ENV = "local"
-CONFIG = "eval.v1"
+CONFIG = "eval.v2"
+SUPPORTED_SCHEMAS = ("eval.v1", "eval.v2")
 CARD_TTL = 24 * 3600
 
 
@@ -173,7 +174,7 @@ def decision_view(row) -> dict:
     raw_url = row["url"] if "url" in row.keys() else ""
     return {
         "summary": job_summary(row["company"], row["title"], row["location"], jd_text),
-        "company": header_field("company", "公司名称|公司|企业名称", 24),
+        "company": header_field("company", "公司名称|公司|企业名称", 64),
         "title": header_field("title", "岗位名称|职位名称|岗位|职位", 36),
         "location": _extract_location(row),
         "salary": sanitize_summary(result.get("salary") or row["salary"], 24),
@@ -232,7 +233,7 @@ def public_evaluation(payload):
         data = json.loads(payload) if payload else {}
     except (ValueError, TypeError, RecursionError):
         return {}
-    if not isinstance(data, dict) or data.get("schema_version") != CONFIG:
+    if not isinstance(data, dict) or data.get("schema_version") not in SUPPORTED_SCHEMAS:
         return {}
     status = data.get("eval_status")
     if status not in ("SCORED", matcher.TECH_ERROR, matcher.HARD_REJECTED):
@@ -350,7 +351,7 @@ JOB_QUERY = """
     FROM jobs j LEFT JOIN evaluations e
       ON e.evaluation_id=j.active_evaluation_id AND e.job_id=j.job_id AND e.owner_id=j.owner_id
      AND e.jd_hash=j.jd_hash AND e.status='completed'
-     AND CASE WHEN json_valid(e.result) THEN json_extract(e.result, '$.schema_version')='eval.v1'
+     AND CASE WHEN json_valid(e.result) THEN json_extract(e.result, '$.schema_version') IN ('eval.v1','eval.v2')
           AND json_extract(e.result, '$.eval_status')=e.eval_status ELSE 0 END
     WHERE j.owner_id=?
 """

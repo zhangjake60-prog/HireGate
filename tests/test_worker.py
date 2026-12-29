@@ -93,7 +93,7 @@ def test_sdk_to_http_and_back(api, store):
     assert marshaled["card"]["type"] == "raw"
     settled = marshaled["card"]["data"]
     assert settled["schema"] == "2.0" and "elements" not in settled
-    assert "已处理（加入待投）" in settled["header"]["title"]["content"]
+    assert "已加入待投" == settled["header"]["title"]["content"]
     assert all(el.get("tag") not in ("action", "column_set") for el in settled["body"]["elements"])
     assert callback(handler, buttons[1]["behaviors"][0]["value"]).toast.type == "warning"
     print(f"SDK -> HTTP -> SQLite: callback={normal*1000:.1f}ms db_busy={busy*1000:.1f}ms")
@@ -209,19 +209,19 @@ def test_card_summary_desensitized_and_in_place_update(api, store):
     assert worker.dispatch_one()
     card_json = json.loads(create.call_args.args[0].request_body.content)
     assert card_json["schema"] == "2.0"
-    assert card_json["header"]["title"]["content"] == "公司未注明 · AI 解决方案工程师（杭州·滨江）"
+    assert card_json["header"]["title"]["content"] == "AI 解决方案工程师（杭州·滨江）"
     div_text = card_json["body"]["elements"][0]["content"]
     lines = div_text.splitlines()
-    assert lines[0] == "**杭州·滨江 · 技术复核（工程 待复核 / 产品 待复核）**"
-    work_line = next(line for line in lines if line.startswith("**工作内容**："))
-    work_summary = work_line.removeprefix("**工作内容**：")
-    assert len(work_summary) <= 140
-    assert "AI 解决方案工程师" in work_summary and "微信小程序开发" in work_summary
+    assert lines[0] == "**杭州·滨江 · 评估异常**"
+    work_line = next(line for line in lines if line.startswith("**工作**："))
+    work_summary = work_line.removeprefix("**工作**：")
+    assert len(work_summary) <= 34
+    assert "AI 解决方案工程师" not in work_summary and "微信小程序开发集成" in work_summary
     assert "**适配结论**" not in div_text
     serialized = json.dumps(card_json, ensure_ascii=False)
     assert all(secret not in serialized for secret in ("王经理", "13987654321", "hr_wx9988", "hr@secret.com", "ou_leak999"))
-    footer_text = card_json["body"]["elements"][-1]["content"]
-    assert footer_text == "<font color='grey'>第 1 轮 · 仅记录意向，不会投递简历</font>"
+    assert len(lines) == 3 and lines[-1].startswith("**原因**：")
+    assert len(card_json["body"]["elements"]) == 2
     assert card_json["config"]["update_multi"] is True
 
     # Click rejected button and confirm in-place settled card
@@ -232,11 +232,11 @@ def test_card_summary_desensitized_and_in_place_update(api, store):
     assert marshaled["toast"] == {"type": "success", "content": "已记录「暂不考虑」"}
     updated = marshaled["card"]["data"]
     assert updated["schema"] == "2.0" and "elements" not in updated
-    assert updated["header"]["title"]["content"] == "HireGate · 已处理（暂不考虑）"
+    assert updated["header"]["title"]["content"] == "暂不考虑"
     assert updated["header"]["template"] == "grey"
     assert len(updated["body"]["elements"]) == 1 and updated["body"]["elements"][0]["tag"] == "markdown"
     updated_text = updated["body"]["elements"][0]["content"]
-    assert "AI 解决方案工程师" in updated_text and "暂不考虑" in updated_text
+    assert "AI 解决方案工程师" in updated_text and "已锁定" not in updated_text
     assert all(secret not in updated_text for secret in ("王经理", "13987654321", "hr_wx9988", "hr@secret.com", "ou_leak999"))
 
 
@@ -290,6 +290,8 @@ def test_bitable_field_auto_create_and_client_token_write(api, store):
     fields = rec_req.request_body.fields
     assert set(fields) == set(BITABLE_REQUIRED_FIELDS)
     assert fields["审批结论"] == "加入待投" and fields["审批轮次"] == "1"
+    assert fields["赛道A结论"] == "TECH_REVIEW" and fields["赛道B结论"] == "TECH_REVIEW"
+    assert "待复核" not in fields["赛道A结论"] and "待复核" not in fields["赛道B结论"]
     assert "杭州 AI 应用开发" in fields["岗位摘要"]
     assert "张三" not in fields["岗位摘要"] and "13000000000" not in fields["岗位摘要"]
     assert fields["决策时间"]
@@ -466,33 +468,33 @@ def _base_card_item(**overrides):
 @pytest.mark.parametrize("overrides,expected_line,expected_template", [
     (
         {"track_b_decision": "STRONG_APPLY", "track_b_score": 88, "track_a_decision": "APPLY", "track_a_score": 71},
-        "**18-28K · 杭州 · 强烈推荐（工程 88分 / 产品 71分）**",
+        "**18-28K · 杭州 · 优先投**",
         "green",
     ),
     (
         {"track_b_decision": "SKIP", "track_b_score": 40, "track_a_decision": "APPLY", "track_a_score": 68},
-        "**18-28K · 杭州 · 建议投递（工程 40分 / 产品 68分）**",
+        "**18-28K · 杭州 · 建议投**",
         "blue",
     ),
     (
         {"track_b_decision": "REVIEW", "track_b_score": 58, "track_a_decision": "SKIP", "track_a_score": 41},
-        "**18-28K · 杭州 · 待人工复核（工程 58分 / 产品 41分）**",
+        "**18-28K · 杭州 · 待核实**",
         "orange",
     ),
     (
         {"eval_status": "HARD_REJECTED", "track_b_decision": "SKIP", "track_b_score": None,
          "track_a_decision": "SKIP", "track_a_score": None},
-        "**18-28K · 杭州 · 建议跳过（工程 未评分 / 产品 未评分）**",
+        "**18-28K · 杭州 · 建议跳过**",
         "grey",
     ),
     (
         {"eval_status": "NEEDS_REVIEW_TECH_ERROR", "track_b_decision": "TECH_REVIEW", "track_b_score": None,
          "track_a_decision": "TECH_REVIEW", "track_a_score": None, "tech_error_reason": "上游限流"},
-        "**18-28K · 杭州 · 技术复核（工程 待复核 / 产品 待复核）**",
+        "**18-28K · 杭州 · 评估异常**",
         "orange",
     ),
 ])
-def test_card_decision_labels_templates_and_track_order(overrides, expected_line, expected_template):
+def test_card_decision_labels_and_templates(overrides, expected_line, expected_template):
     from app.feishu_worker import card_content
 
     card = card_content(_base_card_item(**overrides))
@@ -505,11 +507,11 @@ def test_card_decision_labels_templates_and_track_order(overrides, expected_line
 
 
 @pytest.mark.parametrize("salary,location,expected_bar", [
-    ("18-28K", "杭州", "**18-28K · 杭州 · 强烈推荐（工程 86分 / 产品 74分）**"),
-    ("18-28K", "", "**18-28K · 强烈推荐（工程 86分 / 产品 74分）**"),
-    ("", "杭州", "**杭州 · 强烈推荐（工程 86分 / 产品 74分）**"),
-    ("", "", "**强烈推荐（工程 86分 / 产品 74分）**"),
-    (None, None, "**强烈推荐（工程 86分 / 产品 74分）**"),
+    ("18-28K", "杭州", "**18-28K · 杭州 · 优先投**"),
+    ("18-28K", "", "**18-28K · 优先投**"),
+    ("", "杭州", "**杭州 · 优先投**"),
+    ("", "", "**优先投**"),
+    (None, None, "**优先投**"),
 ])
 def test_card_key_info_bar_omits_empty_salary_and_location(salary, location, expected_bar):
     from app.feishu_worker import card_content
@@ -521,7 +523,7 @@ def test_card_key_info_bar_omits_empty_salary_and_location(salary, location, exp
     assert "· ·" not in first_line and not first_line.startswith("**·") and not first_line.endswith("·**")
 
 
-def test_card_front_new_structure_and_slim_collapsible_panel():
+def test_card_only_shows_top_duty_and_one_risk_without_pitch_or_scores():
     from app.feishu_worker import card_content
 
     long_risk = (
@@ -575,44 +577,18 @@ def test_card_front_new_structure_and_slim_collapsible_panel():
     card = card_content(item)
     elements = card["body"]["elements"]
     front = elements[0]["content"]
-    assert "**工作内容**\n• 负责企业级 Agent 工作流编排与工具集成" in front
-    assert "• 对接客户推进需求拆解与验收上线" in front
-    assert "• 维护 Python 接口与自动化回归测试" in front
-    assert "第四条超出上限" not in front
-    assert "**适配结论**：工作流编排与 B 端交付验收高度契合，工程栈具备良好迁移基础" in front
-    risk_line = next(line for line in front.splitlines() if line.startswith("**核心风险**："))
-    assert len(risk_line.removeprefix("**核心风险**：")) <= 100
-    assert risk_line.endswith("…")
-    assert "核心面试切入点" not in front
-    assert "突出多步骤 Agent 工作流编排" not in front
-
-    panel = elements[1]
-    assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
-    assert panel["header"]["title"]["content"] == "**展开查看 5 维评分与面试提示**"
-    panel_els = panel["elements"]
-    assert len(panel_els) == 3 and panel_els[1] == {"tag": "hr"}
-    dim_lines = panel_els[0]["content"].splitlines()
-    assert len(dim_lines) == 5
-    assert dim_lines[0].startswith("• **AI 工作流架构** 92分（充分支持）：")
-    assert dim_lines[0].endswith("；缺口：无")
-    assert dim_lines[1] == "• **交付验收迭代** 85分（充分支持）：独立推进交付验收；缺口：无"
-    assert dim_lines[2] == "• **业务迁移** 45分（待核实）：涉及行业知识库搭建；缺口：垂直行业术语需补充"
-    assert dim_lines[3] == "• **工程栈** 70分（部分可迁移）：熟悉 Python 与 HTTP API；缺口：高并发调优经验较少"
-    assert dim_lines[4].startswith("• **岗位硬条件** 15分（存在硬缺口）：要求驻场支持；缺口：")
-    assert all(len(line) <= 115 for line in dim_lines)
-    assert len(panel_els[0]["content"]) < 600
-
-    pitches_lines = panel_els[2]["content"].splitlines()
-    assert pitches_lines[0] == "**面试提示**"
-    assert len(pitches_lines) == 4  # header + top 3 items only
-    for idx, line in enumerate(pitches_lines[1:], 1):
-        prefix = f"{idx}. "
-        assert line.startswith(prefix)
-        assert len(line.removeprefix(prefix)) <= 50
-    assert "第四条提示" not in panel_els[2]["content"]
+    assert [el["tag"] for el in elements] == ["markdown", "column_set"]
+    assert front.splitlines() == [
+        "**18-28K · 杭州 · 优先投**",
+        "**工作**：负责企业级 Agent 工作流编排与工具集成",
+        "**留意**：岗位描述要求具备跨系统工作流编排与线上稳定性排查经验",
+    ]
+    assert not any(angle in str(card) for angle in item["overall"]["pitch_angles"])
 
     serialized = json.dumps(card, ensure_ascii=False)
     forbidden = (
+        "面试提示", "突出多步骤", "工作流编排与 B 端", "五维", "dim_score", "86分",
+        "第 2 轮", "仅记意向", "collapsible_panel",
         "EV-02", "EV-06", "EV-99", "STRONG_APPLY", "APPLY", "REVIEW", "SKIP", "TECH_REVIEW",
         "MATCHED", "PARTIAL_TRANSFERABLE", "EVIDENCE_MISSING", "HARD_GAP",
         "MUST", "PREFERRED", "NOT_MENTIONED",
@@ -623,40 +599,104 @@ def test_card_front_new_structure_and_slim_collapsible_panel():
     assert all(token not in serialized for token in forbidden)
 
 
-def test_card_job_summary_variants_and_legacy_omission():
+def test_card_job_summary_variants_and_empty_risk_omission():
     from app.feishu_worker import card_content
 
-    # Single-line string job_summary
-    single = card_content(_base_card_item(job_summary="负责企业 AI 工作流设计与客户上线交付验收。"))
-    assert "**工作内容**：负责企业 AI 工作流设计与客户上线交付验收。" in single["body"]["elements"][0]["content"]
+    for raw in (
+        "负责 Agent 工作流编排。",
+        "- 负责 Agent 工作流编排\n- 对接客户验收",
+        [None, "", "1. 负责 Agent 工作流编排", "2、对接客户验收"],
+    ):
+        card = card_content(_base_card_item(job_summary=raw))
+        assert card["body"]["elements"][0]["content"].splitlines()[1] == "**工作**：负责 Agent 工作流编排"
+        assert "对接客户验收" not in str(card)
 
-    # Multi-line string job_summary -> bullet list
-    multi = card_content(_base_card_item(job_summary="- 负责 Agent 工作流搭建\n- 对接客户完成交付验收"))
-    assert "**工作内容**\n• 负责 Agent 工作流搭建\n• 对接客户完成交付验收" in multi["body"]["elements"][0]["content"]
-
-    # Numbered list items strip numbering prefixes cleanly without corrupting numeric content like "3年经验"
-    numbered = card_content(_base_card_item(
-        job_summary=["1. 负责 Agent 工作流编排", "2、对接客户验收", "3) 3年经验以上"],
-    ))
-    assert (
-        "**工作内容**\n• 负责 Agent 工作流编排\n• 对接客户验收\n• 3年经验以上"
-        in numbered["body"]["elements"][0]["content"]
-    )
-
-    # Legacy item without job_summary/fit_summary, with fallback jd_text
     legacy = card_content(_base_card_item(
         jd_text="公司名称：示例科技\n职位名称：工程师\n负责 AI 工作流开发与客户验收，要求熟悉 Python。" + "详情" * 80,
     ))
-    legacy_front = legacy["body"]["elements"][0]["content"]
-    work_line = next(line for line in legacy_front.splitlines() if line.startswith("**工作内容**："))
-    assert "公司名称" not in work_line and "负责 AI 工作流开发" in work_line
-    assert len(work_line.removeprefix("**工作内容**：")) <= 140
-    assert "**适配结论**" not in legacy_front
+    work = legacy["body"]["elements"][0]["content"].splitlines()[1]
+    assert "公司名称" not in work and "负责 AI 工作流开发" in work
+    assert len(work.removeprefix("**工作**：")) <= 34
 
-    # Completely missing job_summary, fit_summary, and jd_text -> omitted cleanly
-    minimal = card_content(_base_card_item())
-    minimal_front = minimal["body"]["elements"][0]["content"]
-    assert "**工作内容**" not in minimal_front and "**适配结论**" not in minimal_front
+    for empty_risk in (None, "", "   ", "无", "暂无", "无风险", "无明显风险", "无明显缺口", "注意：暂无明显缺口。"):
+        card = card_content(_base_card_item(job_summary="搭建企业智能体工作流", card_risk_line=empty_risk))
+        assert card["body"]["elements"][0]["content"].splitlines() == [
+            "**18-28K · 杭州 · 优先投**",
+            "**工作**：搭建企业智能体工作流",
+        ]
+
+    for prefixed, expected in [
+        ("主要风险：需3年以上经验", "**留意**：需3年以上经验"),
+        ("最大缺口是缺少行业经验", "**留意**：缺少行业经验"),
+        ("留意：需接受出差", "**留意**：需接受出差"),
+        ("注意：要求计算机专业", "**留意**：要求计算机专业"),
+        ("提醒：大小周作息待确认", "**留意**：大小周作息待确认"),
+    ]:
+        card = card_content(_base_card_item(job_summary="搭建企业工作流", card_risk_line=prefixed))
+        assert card["body"]["elements"][0]["content"].splitlines()[2] == expected
+
+    minimal = card_content(_base_card_item(card_risk_line=None, pitch_angles=["只用于面试"]))
+    assert minimal["body"]["elements"][0]["content"] == "**18-28K · 杭州 · 优先投**"
+    assert "只用于面试" not in str(minimal)
+
+
+@pytest.mark.parametrize("raw_company,expected_company", [
+    ("杭州星辰（20-99人）", "杭州星辰"),
+    ("湖州云梯科技有限公司（100-499人，B轮）", "湖州云梯科技有限公司"),
+    ("杭州火呗文化传媒（100-499人，页面简称）", "杭州火呗文化传媒"),
+    ("杭州巨盈化妆品（MISTINE，500-999人）", "杭州巨盈化妆品（MISTINE）"),
+    ("滴滴（5000–10000人）", "滴滴"),
+    ("某公司（猎头）", "某公司（猎头）"),
+    ("杭州某某人工智能科技有限公司（100-499人，D轮及以上）", "杭州某某人工智能科技有限公司"),
+    ("星火科技（1000人以上，不需要融资，Pre-A轮，IPO）", "星火科技"),
+])
+def test_card_strips_company_parenthetical_noise_before_truncation(raw_company, expected_company):
+    from app.feishu_worker import card_content
+
+    card = card_content(_base_card_item(company=raw_company))
+    assert card["header"]["title"]["content"] == f"{expected_company} · Agent 应用工程师"
+
+
+def test_mobile_card_truncates_long_duty_risk_and_handles_tech_error_reason():
+    from app.feishu_worker import card_content
+
+    card = card_content(_base_card_item(
+        company="滴滴（5000–10000人）",
+        job_summary=["3年经验以上" + "很长" * 40],
+        card_risk_line="最大缺口是" + "缺少行业经验" * 9,
+    ))
+    assert card["header"]["title"]["content"] == "滴滴 · Agent 应用工程师"
+    _, work, note = card["body"]["elements"][0]["content"].splitlines()
+    assert work.startswith("**工作**：3年经验以上") and work.endswith("…")
+    assert note.startswith("**留意**：缺少行业经验") and note.endswith("…")
+    assert len(work.removeprefix("**工作**：")) <= 34 and len(note.removeprefix("**留意**：")) <= 28
+
+    tech = card_content(_base_card_item(
+        company="某公司（猎头）", eval_status="NEEDS_REVIEW_TECH_ERROR",
+        tech_error_reason="上游限流", card_risk_line="不能误判为经验不足",
+    ))
+    assert "（猎头）" in tech["header"]["title"]["content"]
+    assert tech["body"]["elements"][0]["content"] == "**18-28K · 杭州 · 评估异常**\n**原因**：上游限流"
+
+    tech_default = card_content(_base_card_item(
+        eval_status="NEEDS_REVIEW_TECH_ERROR", tech_error_reason="", card_risk_line="",
+    ))
+    assert tech_default["body"]["elements"][0]["content"] == (
+        "**18-28K · 杭州 · 评估异常**\n**原因**：评估未完成，请核对岗位要求"
+    )
+
+
+@pytest.mark.parametrize("item,track,expected", [
+    ({"track_a_decision": "APPLY", "track_a_score": None}, "a", "APPLY"),
+    ({"track_b_decision": "STRONG_APPLY", "track_b_score": None}, "b", "STRONG_APPLY"),
+    ({"track_a_decision": "TECH_REVIEW", "track_a_score": None}, "a", "TECH_REVIEW"),
+    ({"track_a_decision": "STRONG_APPLY", "track_a_score": 82}, "a", "STRONG_APPLY(82)"),
+    ({"track_b_decision": "SKIP", "track_b_score": 0}, "b", "SKIP(0)"),
+])
+def test_bitable_track_formats_v2_and_legacy_v1(item, track, expected):
+    from app.feishu_worker import _track
+
+    assert _track(item, track) == expected
 
 
 @pytest.mark.parametrize("raw_url,expected_url", [
@@ -716,10 +756,11 @@ def test_card_action_buttons_and_safe_open_url(raw_url, expected_url):
                 "android_url": "",
             }],
         }
+        assert [el["tag"] for el in elements] == ["markdown", "column_set", "button"]
         assert standalone_buttons == [expected_btn]
-        assert elements[action_idx + 1] == expected_btn
         assert settled_buttons == [expected_btn]
     else:
+        assert [el["tag"] for el in elements] == ["markdown", "column_set"]
         assert standalone_buttons == []
         assert settled_buttons == []
 
@@ -739,12 +780,14 @@ def test_callback_settled_card_preserves_standalone_open_url_button(api, store):
     assert worker.dispatch_one()
     card_json = json.loads(create.call_args.args[0].request_body.content)
     elements = card_json["body"]["elements"]
-    action_idx = next(idx for idx, el in enumerate(elements) if el["tag"] == "column_set")
-    assert len(elements[action_idx]["columns"]) == 2
-    assert elements[action_idx + 1]["tag"] == "button"
-    assert elements[action_idx + 1]["behaviors"][0]["default_url"] == "https://example.org/jobs/999"
+    assert [el["tag"] for el in elements] == ["markdown", "column_set", "button"]
+    action_row = elements[1]
+    assert len(action_row["columns"]) == 2
+    link = elements[2]
+    assert link["width"] == "fill" and link["size"] == "small" and link["text"]["content"] == "查看原岗位"
+    assert link["behaviors"][0]["default_url"] == "https://example.org/jobs/999"
 
-    approve_val = elements[action_idx]["columns"][0]["elements"][0]["behaviors"][0]["value"]
+    approve_val = action_row["columns"][0]["elements"][0]["behaviors"][0]["value"]
     resp = callback(handler, approve_val)
     settled = json.loads(lark.JSON.marshal(resp))["card"]["data"]
     assert all(el["tag"] != "column_set" for el in settled["body"]["elements"])

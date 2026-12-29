@@ -18,29 +18,62 @@ DECISIONS = {"STRONG_APPLY": 2, "APPLY": 2, "REVIEW": 1, "SKIP": 0}
 
 
 def mock_extraction(text: str, profile: dict) -> str:
-    """Synthetic dimension responses only. No JD IDs, blind labels or final scores."""
-    levels = {i["evidence_id"]: i["level"] for i in profile["evidence_items"]}
+    """Synthetic eval.v2 responses only. No JD IDs, blind labels or final scores."""
+    valid_ids = {item["evidence_id"] for item in profile["evidence_items"]}
     workflow = bool(re.search(r"工作流|Agent|智能体", text, re.I))
     delivery = bool(re.search(r"验收|迭代|测试|评测|实验", text))
     domain = bool(re.search(r"服装|供应链|商品", text))
     coding = bool(re.search(r"开发语言|编码|后端开发|编程能力", text))
     experience = bool(re.search(r"\d+\s*年(?:及?以上)?[^。\n]{0,40}经验", text))
-    rows = [
-        ("MUST", "MATCHED" if workflow else "PARTIAL_TRANSFERABLE", 90 if workflow else 65, "EV-02"),
-        ("MUST" if delivery else "NOT_MENTIONED", "MATCHED", 86 if delivery else 60, "EV-03"),
-        ("MUST", "PARTIAL_TRANSFERABLE", 78 if domain else 63, "EV-07" if domain else "EV-01"),
-        ("MUST" if coding else "PREFERRED", "PARTIAL_TRANSFERABLE", 48 if coding else 72, "EV-06"),
-        ("MUST", "EVIDENCE_MISSING" if experience else "MATCHED", 40 if experience else 80,
-         None if experience else "EV-01"),
-    ]
-    dimensions = [
-        {"dim_key": key, "jd_priority": priority, "evidence_status": status, "dim_score": score,
-         "evidence_ids": [eid] if eid else [], "matched_max_level": levels.get(eid),
-         "short_reason": "离线模拟", "gap_or_risk": ""}
-        for key, (priority, status, score, eid) in zip(matcher.DIM_KEYS, rows, strict=True)
-    ]
-    return json.dumps({"schema_version": "eval.v1", "dimensions": dimensions,
-                       "overall": {"card_risk_line": "模拟结果，需核实实际岗位要求", "pitch_angles": []}})
+
+    evidence_ids: list[str] = []
+    if workflow:
+        evidence_ids.append("EV-02")
+    if delivery:
+        evidence_ids.append("EV-03")
+    if domain:
+        evidence_ids.append("EV-07")
+    if not evidence_ids:
+        evidence_ids.append("EV-01")
+    evidence_ids.append("EV-06")
+    evidence_ids = [eid for eid in dict.fromkeys(evidence_ids) if eid in valid_ids]
+
+    if coding or experience:
+        decision = "REVIEW"
+    elif workflow and delivery:
+        decision = "STRONG_APPLY"
+    elif workflow or delivery:
+        decision = "APPLY"
+    else:
+        decision = "REVIEW"
+
+    if workflow and delivery:
+        work_summary = "搭建企业 AI 工作流并推进上线验收"
+    elif workflow:
+        work_summary = "设计并搭建企业 AI 工作流应用"
+    elif delivery:
+        work_summary = "负责 AI 应用交付测试与持续迭代"
+    else:
+        work_summary = "协助推进企业 AI 应用方案落地"
+
+    if coding:
+        watch_note = "岗位强调独立编程开发，需核实编码比重"
+    elif experience:
+        watch_note = "岗位注明工作年限要求，需核实是否硬性"
+    else:
+        watch_note = ""
+
+    return json.dumps(
+        {
+            "schema_version": "eval.v2",
+            "decision": decision,
+            "work_summary": work_summary,
+            "watch_note": watch_note,
+            "evidence_ids": evidence_ids,
+            "hard_gap": False,
+        },
+        ensure_ascii=False,
+    )
 
 
 def live_result(job: Submission, pre: dict) -> tuple[dict, int]:
@@ -51,7 +84,7 @@ def live_result(job: Submission, pre: dict) -> tuple[dict, int]:
             submitted = api.post("/api/v1/jobs/submit", json=job.model_dump()).raise_for_status().json()
             calls = submitted.get("llm_calls", 0)
             task = api.get("/api/v1/tasks/" + submitted["task_id"]).raise_for_status().json()
-            if (task["status"] == "completed" and task["eval_config_version"] == "eval.v1"
+            if (task["status"] == "completed" and task["eval_config_version"] in ("eval.v1", "eval.v2")
                     and task["jd_hash"] == identify(job)[2]):
                 return task["result"], calls
             return matcher.unscored(pre, "评估尚未完成或服务版本不匹配"), calls
@@ -70,7 +103,7 @@ def compare(label: str, result: dict) -> str:
 
 def report(records: list[dict], mode: str) -> str:
     profile = config.load_profile()
-    lines = [f"# HireGate 校准 · eval.v1 · {mode} · {profile['profile_version']}", "",
+    lines = [f"# HireGate 校准 · eval.v2 · {mode} · {profile['profile_version']}", "",
              "| ID | 公司 / 岗位 | 预筛 | 赛道 A | 赛道 B | 命中证据 | 盲标 | 对照 |",
              "|---|---|---|---|---|---|---|---|"]
     rejected = calls = pending = errors = agreements = labeled = 0
@@ -108,8 +141,9 @@ def report(records: list[dict], mode: str) -> str:
             agreements += tag == "AGREEMENT"
             tracks = []
             for track in "ab":
+                decision = result[f"track_{track}_decision"]
                 score = result[f"track_{track}_score"]
-                tracks.append(f"{result[f'track_{track}_decision']}({score if score is not None else '—'})")
+                tracks.append(f"{decision}({score})" if score is not None else decision)
             values = [jid, name, pre["eval_status"], *tracks, ", ".join(result["matched_evidence_ids"]) or "—",
                       label, tag]
         lines.append("| " + " | ".join(v.replace("|", r"\|") for v in values) + " |")

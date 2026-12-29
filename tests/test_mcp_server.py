@@ -103,9 +103,9 @@ def test_all_tools_use_real_authenticated_gets(api, store, tmp_path, monkeypatch
 
     def extract(job, profile, cfg):
         sample = json.loads(mock_extraction(job.text, profile))
-        sample["dimensions"][0]["evidence_ids"] = ["EV-21"]
-        sample["overall"].update(card_risk_line="核对交付年限。" + SECRET, pitch_angles=["交付经验。" + SECRET])
-        return json.dumps(sample)
+        sample["evidence_ids"].append("EV-21")
+        sample["watch_note"] = "核对交付年限，HR：王小明，13912345678"
+        return json.dumps(sample, ensure_ascii=False)
 
     monkeypatch.setattr(config, "llm_config", lambda: config.LLMConfig(api_key="test-key"))
     monkeypatch.setattr(matcher, "request_extraction", extract)
@@ -146,17 +146,21 @@ def test_all_tools_use_real_authenticated_gets(api, store, tmp_path, monkeypatch
         assert a["has_more"] and a["items"][0]["job_id"] == jid
         b = await call("list_jobs", cursor=a["next_cursor"], limit=1)
         assert b["items"][0]["job_id"] == pending["job_id"] and b["next_cursor"] is None
-        page = await call("list_jobs", status="pending_approval", min_score=45, track="a", eval_status="SCORED")
+        page = await call("list_jobs", status="pending_approval", eval_status="SCORED")
         assert len(page["items"]) == 1 and calls[-1][1] == {
+            "limit": "10", "status": "pending_approval", "track": "any", "eval_status": "SCORED"}
+        filtered = await call("list_jobs", status="pending_approval", min_score=45, track="a", eval_status="SCORED")
+        assert filtered["items"] == [] and calls[-1][1] == {
             "limit": "10", "status": "pending_approval", "track": "a", "min_score": "45", "eval_status": "SCORED"}
         brief = await call("get_job_brief", job_id=jid)
         assert calls[-2:] == [(f"/api/v1/jobs/{jid}", {"view": "brief"}),
                               (f"/api/v1/tasks/{job['task_id']}", {"view": "brief"})]
-        assert brief["track_a_score"] == page["items"][0]["track_a_score"]
-        assert len(brief["dimensions"]) == 5 and "EV-06(L2)" in brief["evidence_badges"]
+        assert brief["track_a_score"] is brief["track_b_score"] is None
+        assert brief["track_a_decision"] == page["items"][0]["track_a_decision"] == "STRONG_APPLY"
+        assert brief["dimensions"] == [] and "EV-06(L2)" in brief["evidence_badges"]
         assert "EV-21" not in str(brief)
         assert brief["application_status"] == "已投递" and "周三面试" in brief["hr_feedback"]
-        assert "交付经验" in brief["pitch_angles"][0] and "核对" in brief["card_risk_line"]
+        assert brief["pitch_angles"] == [] and "核对交付年限" in brief["card_risk_line"]
         empty = await call("get_job_brief", job_id=pending["job_id"])
         assert empty["eval_status"] is None and empty["dimensions"] == []
         report = await call("analyze_hangzhou_market")
