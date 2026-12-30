@@ -1,5 +1,6 @@
 """Feishu WSS adapter. No SQLite access, profile content or scoring here."""
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -105,16 +106,30 @@ EMPTY_RISK = re.compile(
 )
 
 
-def _brief(raw, limit: int) -> str:
-    """One short point. Prefer a complete clause to cutting through a long one."""
+CLAUSE_STOP = re.compile(r"[。，；！？,;!?]")
+TRAILING_PUNCT = " \t，,、;；:：|｜"
+
+
+def _brief_with_overflow(raw: str | None, limit: int, full_limit: int = 160) -> tuple[str, str]:
+    """Return (preview, full_text) when raw exceeds limit; full_text is '' when not overflowing."""
     if not isinstance(raw, str):
-        return ""
-    text = sanitize_summary(raw, 160).rstrip("。")
-    if len(text) > limit:
-        stops = [m.start() for m in re.finditer(r"[。，；！？]", text[:limit + 1])]
-        if stops and stops[-1] >= 12:
-            return text[:stops[-1]]
-    return sanitize_summary(text, limit)
+        return "", ""
+    full = sanitize_summary(raw, full_limit).rstrip("。")
+    if not full:
+        return "", ""
+    if len(full) <= limit:
+        return full, ""
+    stops = [m.start() for m in CLAUSE_STOP.finditer(full[:limit])]
+    if stops:
+        prefix = full[:stops[-1]].rstrip(TRAILING_PUNCT)
+        if len(prefix) >= 12:
+            return f"{prefix}…", full
+    return sanitize_summary(full, limit), full
+
+
+def _brief(raw: str | None, limit: int) -> str:
+    """One short point. Prefer a complete clause to cutting through a long one."""
+    return _brief_with_overflow(raw, limit)[0]
 
 
 def _clean_company(raw: str | None) -> str:
@@ -139,29 +154,31 @@ def _clean_company(raw: str | None) -> str:
     return _brief(cleaned, 24)
 
 
-def _clean_risk(raw: str | None) -> str:
+def _clean_risk(raw: str | None) -> tuple[str, str]:
     if not isinstance(raw, str):
-        return ""
+        return "", ""
     text = sanitize_summary(raw, 160)
     cleaned = RISK_PREFIX.sub("", text).strip()
     if not cleaned or EMPTY_RISK.fullmatch(cleaned):
-        return ""
-    return _brief(cleaned, 28)
+        return "", ""
+    return _brief_with_overflow(cleaned, 28)
 
 
-def _main_duty(item: dict, overall: dict, role: str) -> str:
+def _main_duty(item: dict, overall: dict, role: str) -> tuple[str, str]:
     raw = item.get("job_summary") or overall.get("job_summary")
     entries = raw.splitlines() if isinstance(raw, str) else raw
     if not isinstance(entries, list):
         entries = []
-    for entry in [*entries, fallback_job_summary(item.get("jd_text", ""))]:
+    for entry in [*entries, fallback_job_summary(item.get("jd_text", ""), 160)]:
         if not isinstance(entry, str):
             continue
         text = BULLET_PREFIX.sub("", entry.strip())
         # Older pasted JDs can repeat the role at the start of the only duty.
-        if text != role and (duty := _brief(text.removeprefix(role + " "), 34)):
-            return duty
-    return ""
+        if text != role:
+            duty, overflow = _brief_with_overflow(text.removeprefix(role + " "), 34)
+            if duty:
+                return duty, overflow
+    return "", ""
 
 
 def _button_column(button: dict) -> dict:
@@ -224,6 +241,35 @@ def _build_open_url_button(url: str | None) -> dict | None:
     }
 
 
+def _build_overflow_panel(overflows: Sequence[tuple[str, str]]) -> dict:
+    title = f"展开查看完整{overflows[0][0]}" if len(overflows) == 1 else "展开查看完整内容"
+    content = "\n".join(f"**{label}**：{text}" for label, text in overflows)
+    return {
+        "tag": "collapsible_panel",
+        "expanded": False,
+        "padding": "6px 10px 6px 10px",
+        "vertical_spacing": "8px",
+        "border": {"color": "grey", "corner_radius": "6px"},
+        "header": {
+            "title": {
+                "tag": "markdown",
+                "content": f"<font color='grey'>{title}</font>",
+            },
+            "vertical_align": "center",
+            "padding": "4px 8px 4px 8px",
+            "icon": {
+                "tag": "standard_icon",
+                "token": "down-small-ccm_outlined",
+                "color": "grey",
+                "size": "16px 16px",
+            },
+            "icon_position": "right",
+            "icon_expanded_angle": -180,
+        },
+        "elements": [{"tag": "markdown", "content": content}],
+    }
+
+
 def card_content(item: dict) -> dict:
     summary = _card_summary(item.get("summary"), item["job_id"])
     company = _clean_company(item.get("company"))
@@ -235,20 +281,29 @@ def card_content(item: dict) -> dict:
     overall_decision = _overall_decision(item)
     meta = (salary, location, DECISION_LABELS[overall_decision])
     lines = ["**" + " · ".join(part for part in meta if part) + "**"]
-    if duty := _main_duty(item, overall, role):
+    overflows: list[tuple[str, str]] = []
+    duty, duty_overflow = _main_duty(item, overall, role)
+    if duty:
         lines.append(f"**工作**：{duty}")
+        if duty_overflow:
+            overflows.append(("工作", duty_overflow))
     if overall_decision == "TECH_REVIEW":
-        reason = _brief(item.get("tech_error_reason"), 28) or "评估未完成，请核对岗位要求"
-        lines.append(f"**原因**：{reason}")
+        reason, reason_overflow = _brief_with_overflow(item.get("tech_error_reason"), 28)
+        lines.append(f"**原因**：{reason or '评估未完成，请核对岗位要求'}")
+        if reason_overflow:
+            overflows.append(("原因", reason_overflow))
     else:
         risk = item.get("card_risk_line") or overall.get("card_risk_line")
-        if note := _clean_risk(risk):
+        note, note_overflow = _clean_risk(risk)
+        if note:
             lines.append(f"**留意**：{note}")
+            if note_overflow:
+                overflows.append(("留意", note_overflow))
 
-    body_elements = [
-        {"tag": "markdown", "content": "\n".join(lines)},
-        _build_action_columns(item),
-    ]
+    body_elements: list[dict] = [{"tag": "markdown", "content": "\n".join(lines)}]
+    if overflows:
+        body_elements.append(_build_overflow_panel(overflows))
+    body_elements.append(_build_action_columns(item))
     if open_url_btn := _build_open_url_button(item.get("url")):
         body_elements.append(open_url_btn)
     return {

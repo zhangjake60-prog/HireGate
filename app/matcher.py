@@ -171,28 +171,11 @@ DimKey = Literal["ai_workflow_architecture", "delivery_qa_iteration", "domain_bu
 DIM_KEYS = get_args(DimKey)
 
 
-SUMMARY_CARD_LIMIT = 40
-_BRACKET_PAIRS = (("（", "）"), ("(", ")"), ("【", "】"), ("「", "」"))
+SUMMARY_FULL_LIMIT = 160
 
 
-def _balanced_brackets(text: str) -> bool:
-    return all(text.count(left) == text.count(right) for left, right in _BRACKET_PAIRS)
-
-
-def _close_summary(text: str, limit: int = SUMMARY_CARD_LIMIT) -> str:
-    cleaned = sanitize_summary(text, 160).rstrip("。")
-    if not cleaned:
-        return ""
-    if len(cleaned) <= limit:
-        return cleaned
-    stops = [
-        match.start()
-        for match in re.finditer(r"[。，；！？]", cleaned[:limit + 1])
-        if match.start() >= 12 and _balanced_brackets(cleaned[:match.start()])
-    ]
-    if stops and (closed := cleaned[:stops[-1]].rstrip(" \t，,、;；:：|｜")):
-        return closed
-    return sanitize_summary(cleaned, limit)
+def _clean_summary(text: str, limit: int = SUMMARY_FULL_LIMIT) -> str:
+    return sanitize_summary(text, limit).rstrip("。")
 
 
 class CompactExtraction(BaseModel):
@@ -218,7 +201,7 @@ class CompactExtraction(BaseModel):
     @field_validator("work_summary")
     @classmethod
     def non_blank_work_summary(cls, value: str) -> str:
-        if not _close_summary(value, SUMMARY_CARD_LIMIT):
+        if not _clean_summary(value):
             raise ValueError("work_summary 不能为空白")
         return value
 
@@ -335,8 +318,8 @@ def audit(extraction: CompactExtraction, profile: dict) -> tuple[dict, dict]:
     l0_or_ev99 = [key for key in extraction.evidence_ids if levels[key] == "L0" or key == "EV-99"]
     matched = {key: levels[key] for key in extraction.evidence_ids if levels[key] not in ("L0", "L1")}
 
-    extraction.work_summary = _close_summary(extraction.work_summary, SUMMARY_CARD_LIMIT)
-    extraction.watch_note = "" if not extraction.watch_note.strip() else _close_summary(extraction.watch_note, SUMMARY_CARD_LIMIT)
+    extraction.work_summary = _clean_summary(extraction.work_summary)
+    extraction.watch_note = "" if not extraction.watch_note.strip() else _clean_summary(extraction.watch_note)
     return matched, {
         "invalid_evidence_ids": invalid,
         "forbidden_claim_hits": [],

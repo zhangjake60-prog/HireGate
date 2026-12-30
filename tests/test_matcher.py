@@ -247,28 +247,40 @@ def test_malformed_json_error_is_desensitized():
     assert "SENSITIVE_RAW_TEXT_DO_NOT_LEAK" not in result["tech_error_reason"]
 
 
-def test_long_55_char_sentences_close_semantically_or_fallback_within_40():
-    summary_55 = "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收，持续优化知识库检索准确率与日常运行稳定性和响应效率"
-    watch_55 = "要求三年以上B端AI项目交付经验，需熟悉复杂多系统集成与跨部门协同，同时能适应短期出差和较快节奏的迭代工作安排"
-    assert len(summary_55) == 55
-    assert len(watch_55) == 55
+def test_long_sentences_are_preserved_up_to_160_chars():
+    summary_55 = "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收，持续优化知识库检索准确率与日常运行稳定性和响应效率。"
+    watch_55 = "要求三年以上B端AI项目交付经验，需熟悉复杂多系统集成与跨部门协同，同时能适应短期出差和较快节奏的迭代工作安排。"
+    assert len(summary_55) == 56
+    assert len(watch_55) == 56
 
     result = score(response(work_summary=summary_55, watch_note=watch_55))
     assert result["eval_status"] == "SCORED"
     assert result["tech_error_reason"] is None
-    job_summary = result["overall"]["job_summary"]
-    card_risk = result["overall"]["card_risk_line"]
-    assert job_summary == "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收"
-    assert card_risk == "要求三年以上B端AI项目交付经验，需熟悉复杂多系统集成与跨部门协同"
-    assert len(job_summary) <= 40 and "…" not in job_summary
-    assert len(card_risk) <= 40 and "…" not in card_risk
+    assert result["overall"]["job_summary"] == summary_55.rstrip("。")
+    assert result["overall"]["card_risk_line"] == watch_55.rstrip("。")
+    assert "…" not in result["overall"]["job_summary"]
+    assert "…" not in result["overall"]["card_risk_line"]
 
-    no_punct_55 = "负责企业智能体工作流系统搭建与多端业务流程对接并持续推进项目上线验收及日常运营效果优化迭代与稳定运行维护及支持"
-    assert len(no_punct_55) == 55
-    fallback_result = score(response(work_summary=no_punct_55))
-    assert fallback_result["eval_status"] == "SCORED"
-    assert fallback_result["tech_error_reason"] is None
-    assert len(fallback_result["overall"]["job_summary"]) <= 40
+    summary_160 = ("负责搭建企业级多智能体工作流编排与工具调用平台，" * 6 + "推进上线验收与稳定性保障" * 2)[:159] + "。"
+    watch_160 = ("要求具备复杂业务系统集成与自动化测试交付实战经验，" * 6 + "需在面试核实驻场比例" * 2)[:159] + "。"
+    assert len(summary_160) == 160
+    assert len(watch_160) == 160
+    long_result = score(response(work_summary=summary_160, watch_note=watch_160))
+    assert long_result["eval_status"] == "SCORED"
+    assert long_result["overall"]["job_summary"] == summary_160[:-1]
+    assert long_result["overall"]["card_risk_line"] == watch_160[:-1]
+
+    with_pii = score(response(
+        work_summary="负责企业智能体工作流平台上线验收，详情见 https://example.org/jd，投递邮箱：hr@secret.com。",
+        watch_note="需熟悉多系统联调，联系人张三，手机 13987654321，微信号 hr_wx9988。",
+    ))
+    assert with_pii["eval_status"] == "SCORED"
+    assert "负责企业智能体工作流平台上线验收" in with_pii["overall"]["job_summary"]
+    assert "需熟悉多系统联调" in with_pii["overall"]["card_risk_line"]
+    assert all(
+        secret not in json.dumps(with_pii["overall"], ensure_ascii=False)
+        for secret in ("hr@secret.com", "https://example.org/jd", "张三", "13987654321", "hr_wx9988")
+    )
 
 
 def test_relaxed_ingress_defaults_nulls_and_ignores_extra_fields():

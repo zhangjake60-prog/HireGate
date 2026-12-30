@@ -129,19 +129,19 @@ def _extract_job_summary(overall: dict, jd_text: str) -> list[str] | str:
     if isinstance(raw, list):
         cleaned_items = [
             text for item in raw
-            if isinstance(item, str) and (text := public_text(item, 120))
+            if isinstance(item, str) and (text := public_text(item, 160))
         ]
-        if trimmed := trim_summary_lines(cleaned_items, max_items=3, max_total=120):
+        if trimmed := trim_summary_lines(cleaned_items, max_items=3, max_total=160):
             return trimmed
     elif isinstance(raw, str) and raw.strip():
         raw_lines = [line.strip() for line in raw.splitlines() if line.strip()]
         if len(raw_lines) > 1:
-            cleaned_lines = [text for line in raw_lines if (text := public_text(line, 120))]
-            if trimmed := trim_summary_lines(cleaned_lines, max_items=3, max_total=120):
+            cleaned_lines = [text for line in raw_lines if (text := public_text(line, 160))]
+            if trimmed := trim_summary_lines(cleaned_lines, max_items=3, max_total=160):
                 return "\n".join(trimmed)
-        elif cleaned := public_text(raw, 120):
+        elif cleaned := public_text(raw, 160):
             return cleaned
-    return fallback_job_summary(jd_text, 140, cleaner=public_text)
+    return fallback_job_summary(jd_text, 160, cleaner=public_text)
 
 
 def decision_view(row) -> dict:
@@ -184,7 +184,7 @@ def decision_view(row) -> dict:
         "tech_error_reason": result.get("tech_error_reason"),
         "job_summary": _extract_job_summary(overall, jd_text),
         "fit_summary": public_text(raw_fit, 80) if isinstance(raw_fit, str) else "",
-        "card_risk_line": public_text(risk_line, 100) if isinstance(risk_line, str) else "",
+        "card_risk_line": public_text(risk_line, 160) if isinstance(risk_line, str) else "",
         "pitch_angles": pitch_angles,
         "dimensions": dimensions,
         **{f"track_{t}_{k}": result.get(f"track_{t}_{k}") for t in "ab" for k in ("score", "decision")},

@@ -221,7 +221,13 @@ def test_card_summary_desensitized_and_in_place_update(api, store):
     serialized = json.dumps(card_json, ensure_ascii=False)
     assert all(secret not in serialized for secret in ("王经理", "13987654321", "hr_wx9988", "hr@secret.com", "ou_leak999"))
     assert len(lines) == 3 and lines[-1].startswith("**原因**：")
-    assert len(card_json["body"]["elements"]) == 2
+    assert [el["tag"] for el in card_json["body"]["elements"]] == ["markdown", "collapsible_panel", "column_set"]
+    panel = card_json["body"]["elements"][1]
+    assert panel["expanded"] is False
+    panel_content = panel["elements"][0]["content"]
+    assert "**工作**：负责企业级工作流与微信小程序开发集成" in panel_content
+    assert "需要独立编写方案文档并跟进客户上线" in panel_content
+    assert all(secret not in panel_content for secret in ("王经理", "13987654321", "hr_wx9988", "hr@secret.com", "ou_leak999"))
     assert card_json["config"]["update_multi"] is True
 
     # Click rejected button and confirm in-place settled card
@@ -234,7 +240,7 @@ def test_card_summary_desensitized_and_in_place_update(api, store):
     assert updated["schema"] == "2.0" and "elements" not in updated
     assert updated["header"]["title"]["content"] == "暂不考虑"
     assert updated["header"]["template"] == "grey"
-    assert len(updated["body"]["elements"]) == 1 and updated["body"]["elements"][0]["tag"] == "markdown"
+    assert [el["tag"] for el in updated["body"]["elements"]] == ["markdown"]
     updated_text = updated["body"]["elements"][0]["content"]
     assert "AI 解决方案工程师" in updated_text and "已锁定" not in updated_text
     assert all(secret not in updated_text for secret in ("王经理", "13987654321", "hr_wx9988", "hr@secret.com", "ou_leak999"))
@@ -577,18 +583,24 @@ def test_card_only_shows_top_duty_and_one_risk_without_pitch_or_scores():
     card = card_content(item)
     elements = card["body"]["elements"]
     front = elements[0]["content"]
-    assert [el["tag"] for el in elements] == ["markdown", "column_set"]
+    assert [el["tag"] for el in elements] == ["markdown", "collapsible_panel", "column_set"]
     assert front.splitlines() == [
         "**18-28K · 杭州 · 优先投**",
         "**工作**：负责企业级 Agent 工作流编排与工具集成",
-        "**留意**：岗位描述要求具备跨系统工作流编排与线上稳定性排查经验",
+        "**留意**：岗位描述要求具备跨系统工作流编排与线上稳定性排查经验…",
     ]
+    panel = elements[1]
+    assert panel["expanded"] is False
+    assert panel["header"]["title"] == {"tag": "markdown", "content": "<font color='grey'>展开查看完整留意</font>"}
+    panel_content = panel["elements"][0]["content"]
+    assert panel_content == f"**留意**：{long_risk.rstrip('。')}"
+    assert "负责企业级 Agent 工作流编排与工具集成" not in panel_content
     assert not any(angle in str(card) for angle in item["overall"]["pitch_angles"])
 
     serialized = json.dumps(card, ensure_ascii=False)
     forbidden = (
         "面试提示", "突出多步骤", "工作流编排与 B 端", "五维", "dim_score", "86分",
-        "第 2 轮", "仅记意向", "collapsible_panel",
+        "第 2 轮", "仅记意向",
         "EV-02", "EV-06", "EV-99", "STRONG_APPLY", "APPLY", "REVIEW", "SKIP", "TECH_REVIEW",
         "MATCHED", "PARTIAL_TRANSFERABLE", "EVIDENCE_MISSING", "HARD_GAP",
         "MUST", "PREFERRED", "NOT_MENTIONED",
@@ -780,19 +792,186 @@ def test_callback_settled_card_preserves_standalone_open_url_button(api, store):
     assert worker.dispatch_one()
     card_json = json.loads(create.call_args.args[0].request_body.content)
     elements = card_json["body"]["elements"]
-    assert [el["tag"] for el in elements] == ["markdown", "column_set", "button"]
-    action_row = elements[1]
+    assert [el["tag"] for el in elements] == ["markdown", "collapsible_panel", "column_set", "button"]
+    action_row = elements[2]
     assert len(action_row["columns"]) == 2
-    link = elements[2]
+    link = elements[3]
     assert link["width"] == "fill" and link["size"] == "small" and link["text"]["content"] == "查看原岗位"
     assert link["behaviors"][0]["default_url"] == "https://example.org/jobs/999"
 
     approve_val = action_row["columns"][0]["elements"][0]["behaviors"][0]["value"]
     resp = callback(handler, approve_val)
     settled = json.loads(lark.JSON.marshal(resp))["card"]["data"]
-    assert all(el["tag"] != "column_set" for el in settled["body"]["elements"])
+    assert all(el["tag"] not in ("column_set", "collapsible_panel") for el in settled["body"]["elements"])
     assert [el["tag"] for el in settled["body"]["elements"]] == ["markdown", "button"]
     settled_btn = settled["body"]["elements"][1]
     assert settled_btn["width"] == "fill" and settled_btn["size"] == "small"
     assert settled_btn["text"]["content"] == "查看原岗位"
     assert settled_btn["behaviors"][0]["default_url"] == "https://example.org/jobs/999"
+
+
+def test_non_overflow_card_has_no_collapsible_panel():
+    from app.feishu_worker import card_content
+
+    duty_34 = "负责企业智能体工作流平台搭建上线并持续推进日常运行稳定性优化及迭代支持"[:34]
+    note_28 = "需核实企业工作流并发与驻场要求及日常跨部门协同支持比例项"[:28]
+    assert len(duty_34) == 34 and len(note_28) == 28
+
+    card = card_content(_base_card_item(job_summary=duty_34, card_risk_line=note_28))
+    elements = card["body"]["elements"]
+    assert [el["tag"] for el in elements] == ["markdown", "column_set"]
+    assert elements[0]["content"].splitlines() == [
+        "**18-28K · 杭州 · 优先投**",
+        f"**工作**：{duty_34}",
+        f"**留意**：{note_28}",
+    ]
+
+
+def test_only_risk_overflow_breaks_on_ascii_comma_and_builds_exact_panel():
+    from app.feishu_worker import card_content
+
+    short_duty = "负责智能体工作流编排与工具集成"
+    real_risk = "硬性要求2-5年数字化转型/AI HRIS经验,目前处于转型期暂缺对应履历"
+    assert len(short_duty) <= 34 and len(real_risk) > 28
+
+    card = card_content(_base_card_item(job_summary=short_duty, card_risk_line=real_risk))
+    elements = card["body"]["elements"]
+    assert [el["tag"] for el in elements] == ["markdown", "collapsible_panel", "column_set"]
+    assert elements[0]["content"].splitlines() == [
+        "**18-28K · 杭州 · 优先投**",
+        f"**工作**：{short_duty}",
+        "**留意**：硬性要求2-5年数字化转型/AI HRIS经验…",
+    ]
+    panel = elements[1]
+    assert panel == {
+        "tag": "collapsible_panel",
+        "expanded": False,
+        "padding": "6px 10px 6px 10px",
+        "vertical_spacing": "8px",
+        "border": {"color": "grey", "corner_radius": "6px"},
+        "header": {
+            "title": {
+                "tag": "markdown",
+                "content": "<font color='grey'>展开查看完整留意</font>",
+            },
+            "vertical_align": "center",
+            "padding": "4px 8px 4px 8px",
+            "icon": {
+                "tag": "standard_icon",
+                "token": "down-small-ccm_outlined",
+                "color": "grey",
+                "size": "16px 16px",
+            },
+            "icon_position": "right",
+            "icon_expanded_angle": -180,
+        },
+        "elements": [{"tag": "markdown", "content": f"**留意**：{real_risk}"}],
+    }
+    assert short_duty not in panel["elements"][0]["content"]
+
+
+def test_both_duty_and_risk_overflow_combines_panel():
+    from app.feishu_worker import card_content
+
+    long_duty = "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收与日常运行稳定性优化"
+    long_risk = "要求具备三年以上数字化转型/AI HRIS经验，同时需要适应短期跨城市出差安排"
+    card = card_content(_base_card_item(job_summary=long_duty, card_risk_line=long_risk))
+    elements = card["body"]["elements"]
+    assert [el["tag"] for el in elements] == ["markdown", "collapsible_panel", "column_set"]
+    panel = elements[1]
+    assert panel["header"]["title"] == {"tag": "markdown", "content": "<font color='grey'>展开查看完整内容</font>"}
+    assert panel["elements"][0]["content"] == f"**工作**：{long_duty}\n**留意**：{long_risk}"
+
+
+def test_only_duty_or_tech_reason_overflow_panel():
+    from app.feishu_worker import card_content
+
+    long_duty = "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收与日常运行稳定性优化"
+    short_risk = "需核实日常驻场支持频率"
+    duty_only = card_content(_base_card_item(job_summary=long_duty, card_risk_line=short_risk))
+    assert [el["tag"] for el in duty_only["body"]["elements"]] == ["markdown", "collapsible_panel", "column_set"]
+    duty_panel = duty_only["body"]["elements"][1]
+    assert duty_panel["header"]["title"] == {"tag": "markdown", "content": "<font color='grey'>展开查看完整工作</font>"}
+    assert duty_panel["elements"][0]["content"] == f"**工作**：{long_duty}"
+    assert short_risk not in duty_panel["elements"][0]["content"]
+
+    short_duty = "负责企业工作流搭建与对接"
+    long_reason = "模型返回 JSON 不符合 eval.v2 格式，且 upstream 响应包含未预期字段导致校验失败"
+    reason_only = card_content(_base_card_item(
+        eval_status="NEEDS_REVIEW_TECH_ERROR",
+        track_a_decision="TECH_REVIEW",
+        track_b_decision="TECH_REVIEW",
+        job_summary=short_duty,
+        tech_error_reason=long_reason,
+        card_risk_line="不应展示为留意",
+    ))
+    assert [el["tag"] for el in reason_only["body"]["elements"]] == ["markdown", "collapsible_panel", "column_set"]
+    front_lines = reason_only["body"]["elements"][0]["content"].splitlines()
+    assert front_lines[1] == f"**工作**：{short_duty}"
+    assert front_lines[2].startswith("**原因**：") and front_lines[2].endswith("…")
+    reason_panel = reason_only["body"]["elements"][1]
+    assert reason_panel["header"]["title"] == {"tag": "markdown", "content": "<font color='grey'>展开查看完整原因</font>"}
+    assert reason_panel["elements"][0]["content"] == f"**原因**：{long_reason}"
+    assert short_duty not in reason_panel["elements"][0]["content"]
+
+
+def test_action_area_and_settled_card_with_and_without_panel():
+    from app.feishu_worker import card_content, settled_card_content
+
+    url = "https://example.com/jobs/888"
+    for duty, expected_tags in [
+        ("负责企业级工作流搭建与上线", ["markdown", "column_set", "button"]),
+        ("负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收与稳定性保障", ["markdown", "collapsible_panel", "column_set", "button"]),
+    ]:
+        item = _base_card_item(job_summary=duty, card_risk_line="需核实驻场比例", url=url)
+        elements = card_content(item)["body"]["elements"]
+        assert [el["tag"] for el in elements] == expected_tags
+        action_row = elements[-2]
+        assert action_row["tag"] == "column_set" and len(action_row["columns"]) == 2
+        for col in action_row["columns"]:
+            assert col["width"] == "weighted" and col["weight"] == 1
+        assert [col["elements"][0]["text"]["content"] for col in action_row["columns"]] == ["加入待投", "暂不考虑"]
+        open_btn = elements[-1]
+        assert open_btn["tag"] == "button" and open_btn["width"] == "fill" and open_btn["size"] == "small"
+        assert open_btn["text"]["content"] == "查看原岗位"
+
+        settled = settled_card_content(item["job_id"], 2, item["summary"], "approved", url=url)
+        assert [el["tag"] for el in settled["body"]["elements"]] == ["markdown", "button"]
+        assert all(el["tag"] != "collapsible_panel" for el in settled["body"]["elements"])
+
+
+def test_decision_view_preserves_long_job_summary_and_risk_up_to_160_chars():
+    import sqlite3
+    from app.store import decision_view
+
+    summary_130 = ("负责企业级多智能体工作流编排与工具调用平台搭建，对接业务团队完成需求拆解和上线验收并持续优化稳定性与响应性能表现" * 3)[:130]
+    risk_130 = ("要求具备三年以上数字化转型与系统集成项目交付经验，需确认驻场支持频率、多系统联调边界以及跨团队研发分工范围和值班安排" * 3)[:130]
+    assert len(summary_130) == 130 and len(risk_130) == 130
+
+    result_json = json.dumps({
+        "schema_version": "eval.v2",
+        "eval_status": "SCORED",
+        "track_a_decision": "APPLY",
+        "track_b_decision": "STRONG_APPLY",
+        "matched_evidence_ids": ["EV-02"],
+        "evidence_levels": {"EV-02": "L4"},
+        "overall": {
+            "job_summary": summary_130,
+            "fit_summary": "",
+            "card_risk_line": risk_130,
+            "pitch_angles": [],
+        },
+        "tech_error_reason": None,
+    }, ensure_ascii=False)
+
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute(
+            "SELECT ? AS company, ? AS title, ? AS location, ? AS salary, ? AS url, ? AS jd_text, ? AS result",
+            ("示例科技", "Agent 工程师", "杭州", "20-30K", "https://example.com/j/1", "负责工作流搭建", result_json),
+        ).fetchone()
+
+    view = decision_view(row)
+    assert view["job_summary"] == summary_130
+    assert view["card_risk_line"] == risk_130
+    assert len(view["job_summary"]) == 130 and len(view["card_risk_line"]) == 130
