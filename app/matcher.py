@@ -7,7 +7,7 @@ from typing import Literal, get_args
 
 import certifi
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .config import LLMConfig
 from .jobs import Submission, redact, sanitize_summary
@@ -171,22 +171,54 @@ DimKey = Literal["ai_workflow_architecture", "delivery_qa_iteration", "domain_bu
 DIM_KEYS = get_args(DimKey)
 
 
-class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+SUMMARY_CARD_LIMIT = 40
+_BRACKET_PAIRS = (("（", "）"), ("(", ")"), ("【", "】"), ("「", "」"))
 
 
-class CompactExtraction(StrictModel):
-    schema_version: Literal["eval.v2"]
+def _balanced_brackets(text: str) -> bool:
+    return all(text.count(left) == text.count(right) for left, right in _BRACKET_PAIRS)
+
+
+def _close_summary(text: str, limit: int = SUMMARY_CARD_LIMIT) -> str:
+    cleaned = sanitize_summary(text, 160).rstrip("。")
+    if not cleaned:
+        return ""
+    if len(cleaned) <= limit:
+        return cleaned
+    stops = [
+        match.start()
+        for match in re.finditer(r"[。，；！？]", cleaned[:limit + 1])
+        if match.start() >= 12 and _balanced_brackets(cleaned[:match.start()])
+    ]
+    if stops and (closed := cleaned[:stops[-1]].rstrip(" \t，,、;；:：|｜")):
+        return closed
+    return sanitize_summary(cleaned, limit)
+
+
+class CompactExtraction(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    schema_version: Literal["eval.v2"] = "eval.v2"
     decision: Literal["STRONG_APPLY", "APPLY", "REVIEW", "SKIP"]
-    work_summary: str = Field(min_length=1, max_length=40)
-    watch_note: str = Field(default="", max_length=40)
+    work_summary: str = Field(min_length=1, max_length=160)
+    watch_note: str = Field(default="", max_length=160)
     evidence_ids: list[str] = Field(default_factory=list)
     hard_gap: bool = False
+
+    @field_validator("watch_note", mode="before")
+    @classmethod
+    def normalize_watch_note[T](cls, value: T | None) -> T | str:
+        return "" if value is None else value
+
+    @field_validator("evidence_ids", mode="before")
+    @classmethod
+    def normalize_evidence_ids[T](cls, value: T | None) -> T | list[str]:
+        return [] if value is None else value
 
     @field_validator("work_summary")
     @classmethod
     def non_blank_work_summary(cls, value: str) -> str:
-        if not value.strip():
+        if not _close_summary(value, SUMMARY_CARD_LIMIT):
             raise ValueError("work_summary 不能为空白")
         return value
 
@@ -265,7 +297,7 @@ def unscored(pre: dict, error: str | None = None) -> dict:
             "guardrail_audit": {"invalid_evidence_ids": [], "forbidden_claim_hits": []}}
 
 
-# Match concrete claims, including shorter forms of compound prohibitions in the profile.
+# Kept exported for scripts/score_dify_eval.py.
 CLAIM_KEYWORDS = (
     r"数千日活|大规模并发线上验证|带过大型软件研发团队|独立手写.{0,10}(?:生产级|高并发|底层|后端)|"
     r"熟练手写生产级|独立.{0,6}(?:MySQL高并发调优|复杂SQL性能优化|线上高并发运维排障)|"
@@ -275,37 +307,39 @@ CLAIM_KEYWORDS = (
 )
 
 
+def _format_validation_error(exc: ValidationError) -> str:
+    allowed_fields = CompactExtraction.model_fields
+    items: list[str] = []
+    for err in exc.errors(include_url=False, include_context=False, include_input=False):
+        loc = err.get("loc", ())
+        if not loc:
+            field_path = "json"
+        else:
+            parts = [
+                str(part) if isinstance(part, int) else (part if part in allowed_fields else "field")
+                for part in loc
+            ]
+            field_path = ".".join(parts)
+        err_type = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(err.get("type", ""))).strip("_") or "invalid"
+        items.append(f"{field_path}:{err_type}")
+    summary = "; ".join(list(dict.fromkeys(items))[:3]) or "validation_error"
+    return f"模型返回的 JSON 不符合 eval.v2 格式，{summary}"
+
+
 def audit(extraction: CompactExtraction, profile: dict) -> tuple[dict, dict]:
     items = profile["evidence_items"]
     levels = {item["evidence_id"]: item["level"] for item in items}
-    hits: list[str] = []
-    claims = {
-        needle: claim
-        for item in items
-        for claim in item.get("forbidden_claims", [])
-        if (needle := re.sub(r"\s+", "", claim.split("（")[0]).lower())
-    }
-
-    def checked(text: str) -> str:
-        compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
-        found = [claim for needle, claim in claims.items() if needle in compact]
-        if not found:
-            found = re.findall(CLAIM_KEYWORDS, compact, re.I)
-        if found:
-            hits.extend(found)
-            return "该表述超出证据范围，需人工核实"
-        return sanitize_summary(text, 40)
 
     invalid = list(dict.fromkeys(key for key in extraction.evidence_ids if key not in levels))
     extraction.evidence_ids = list(dict.fromkeys(key for key in extraction.evidence_ids if key in levels))
     l0_or_ev99 = [key for key in extraction.evidence_ids if levels[key] == "L0" or key == "EV-99"]
     matched = {key: levels[key] for key in extraction.evidence_ids if levels[key] not in ("L0", "L1")}
 
-    extraction.work_summary = checked(extraction.work_summary)
-    extraction.watch_note = "" if not extraction.watch_note.strip() else checked(extraction.watch_note)
+    extraction.work_summary = _close_summary(extraction.work_summary, SUMMARY_CARD_LIMIT)
+    extraction.watch_note = "" if not extraction.watch_note.strip() else _close_summary(extraction.watch_note, SUMMARY_CARD_LIMIT)
     return matched, {
         "invalid_evidence_ids": invalid,
-        "forbidden_claim_hits": list(dict.fromkeys(hits)),
+        "forbidden_claim_hits": [],
         "l0_or_ev99_ids": l0_or_ev99,
     }
 
@@ -334,6 +368,8 @@ def score_extraction(content: str, jd_text: str, pre: dict, profile: dict) -> di
     cleaned = re.sub(r"^```(?:json\b)?\s*|\s*```$", "", content.strip(), flags=re.I)
     try:
         extraction = CompactExtraction.model_validate_json(cleaned)
+    except ValidationError as exc:
+        return unscored(pre, _format_validation_error(exc))
     except ValueError:
         return unscored(pre, "模型返回的 JSON 不符合 eval.v2 格式")
     matched, guardrails = audit(extraction, profile)

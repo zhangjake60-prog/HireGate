@@ -96,7 +96,7 @@ def test_prompt_uses_compact_v2_schema_and_profile_projection():
     assert "EV-01" in partial and "eval.v2" in partial
 
 
-def test_audit_validates_evidence_and_redacts_forbidden_claims():
+def test_audit_validates_evidence_without_redacting_summary_or_watch_note():
     data = response(
         decision="APPLY",
         evidence_ids=["EV-06", "EV-forged", "EV-06", "EV-01"],
@@ -113,11 +113,11 @@ def test_audit_validates_evidence_and_redacts_forbidden_claims():
     assert audit["invalid_evidence_ids"] == ["EV-forged"]
     assert audit["l0_or_ev99_ids"] == []
     assert audit["downgrades"] == []
-    assert len(audit["forbidden_claim_hits"]) >= 2
+    assert audit["forbidden_claim_hits"] == []
     assert result["overall"] == {
-        "job_summary": "该表述超出证据范围，需人工核实",
+        "job_summary": "熟练手写生产级 Python/FastAPI/React 代码",
         "fit_summary": "",
-        "card_risk_line": "该表述超出证据范围，需人工核实",
+        "card_risk_line": "具备生产级 n8n 工作流编排或运维经验",
         "pitch_angles": [],
     }
     assert result["matched_evidence_ids"] == ["EV-01", "EV-06"]
@@ -213,26 +213,114 @@ def test_deterministic_downgrades_and_optional_clause_exemption():
     assert exempt["guardrail_audit"]["downgrades"] == []
 
 
-@pytest.mark.parametrize("update", [
-    {"schema_version": "eval.v1"},
-    {"decision": "MAYBE"},
-    {"work_summary": ""},
-    {"work_summary": "   \t\n"},
-    {"work_summary": "字" * 41},
-    {"watch_note": "字" * 41},
-    {"hard_gap": "true"},
-    {"hard_gap": 1},
-    {"evidence_ids": "EV-01"},
-    {"evidence_ids": [123]},
-    {"score": 100},
-    {"dimensions": []},
+@pytest.mark.parametrize(("update", "expected_field"), [
+    ({"schema_version": "eval.v1"}, "schema_version"),
+    ({"decision": "MAYBE"}, "decision"),
+    ({"work_summary": ""}, "work_summary"),
+    ({"work_summary": "   \t\n"}, "work_summary"),
+    ({"work_summary": "https://example.org/only-url"}, "work_summary"),
+    ({"work_summary": "。"}, "work_summary"),
+    ({"work_summary": "字" * 161}, "work_summary"),
+    ({"watch_note": "字" * 161}, "watch_note"),
+    ({"watch_note": 123}, "watch_note"),
+    ({"hard_gap": "true"}, "hard_gap"),
+    ({"hard_gap": 1}, "hard_gap"),
+    ({"evidence_ids": "EV-01"}, "evidence_ids"),
+    ({"evidence_ids": [123]}, "evidence_ids.0"),
 ])
-def test_strict_schema_rejects_invalid_v2_payloads(update):
+def test_strict_schema_rejects_invalid_v2_payloads(update, expected_field):
     result = score({**response(), **update})
     assert result["eval_status"] == matcher.TECH_ERROR
     assert result["track_a_decision"] == result["track_b_decision"] == "TECH_REVIEW"
     assert result["primary_score"] is None
     assert "eval.v2" in result["tech_error_reason"]
+    assert expected_field in result["tech_error_reason"]
+
+
+def test_malformed_json_error_is_desensitized():
+    malformed = '{"work_summary": "SENSITIVE_RAW_TEXT_DO_NOT_LEAK", "broken'
+    result = matcher.score_extraction(malformed, "", matcher.run_pre_filter(""), PROFILE)
+    assert result["eval_status"] == matcher.TECH_ERROR
+    assert result["track_a_decision"] == result["track_b_decision"] == "TECH_REVIEW"
+    assert "eval.v2" in result["tech_error_reason"]
+    assert "json:json_invalid" in result["tech_error_reason"]
+    assert "SENSITIVE_RAW_TEXT_DO_NOT_LEAK" not in result["tech_error_reason"]
+
+
+def test_long_55_char_sentences_close_semantically_or_fallback_within_40():
+    summary_55 = "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收，持续优化知识库检索准确率与日常运行稳定性和响应效率"
+    watch_55 = "要求三年以上B端AI项目交付经验，需熟悉复杂多系统集成与跨部门协同，同时能适应短期出差和较快节奏的迭代工作安排"
+    assert len(summary_55) == 55
+    assert len(watch_55) == 55
+
+    result = score(response(work_summary=summary_55, watch_note=watch_55))
+    assert result["eval_status"] == "SCORED"
+    assert result["tech_error_reason"] is None
+    job_summary = result["overall"]["job_summary"]
+    card_risk = result["overall"]["card_risk_line"]
+    assert job_summary == "负责搭建企业智能体工作流平台，对接多业务系统并推进上线验收"
+    assert card_risk == "要求三年以上B端AI项目交付经验，需熟悉复杂多系统集成与跨部门协同"
+    assert len(job_summary) <= 40 and "…" not in job_summary
+    assert len(card_risk) <= 40 and "…" not in card_risk
+
+    no_punct_55 = "负责企业智能体工作流系统搭建与多端业务流程对接并持续推进项目上线验收及日常运营效果优化迭代与稳定运行维护及支持"
+    assert len(no_punct_55) == 55
+    fallback_result = score(response(work_summary=no_punct_55))
+    assert fallback_result["eval_status"] == "SCORED"
+    assert fallback_result["tech_error_reason"] is None
+    assert len(fallback_result["overall"]["job_summary"]) <= 40
+
+
+def test_relaxed_ingress_defaults_nulls_and_ignores_extra_fields():
+    payload = {
+        "decision": "APPLY",
+        "work_summary": "搭建企业 AI 工作流并推进上线验收",
+        "watch_note": None,
+        "evidence_ids": None,
+        "score": 95,
+        "dimensions": [],
+        "extra_note": "ignored",
+    }
+    result = score(payload)
+    assert result["eval_status"] == "SCORED"
+    assert result["schema_version"] == "eval.v2"
+    assert result["tech_error_reason"] is None
+    assert result["track_a_decision"] == result["track_b_decision"] == "APPLY"
+    assert result["overall"]["card_risk_line"] == ""
+    assert result["matched_evidence_ids"] == []
+
+
+def test_watch_note_risk_phrases_are_preserved_verbatim():
+    note = "需独立手写SQL/前端/后端代码，缺大型ERP实施经验"
+    result = score(response(decision="REVIEW", watch_note=note))
+    assert result["eval_status"] == "SCORED"
+    assert result["overall"]["card_risk_line"] == note
+    assert result["guardrail_audit"]["forbidden_claim_hits"] == []
+    assert "该表述超出证据范围，需人工核实" not in result["overall"]["job_summary"]
+    assert "该表述超出证据范围，需人工核实" not in result["overall"]["card_risk_line"]
+
+
+def test_deterministic_skip_downgrades_keep_watch_note_intact():
+    ev99_note = "缺大型ERP实施经验"
+    ev99 = score(response(decision="STRONG_APPLY", evidence_ids=["EV-01", "EV-99"], watch_note=ev99_note))
+    assert ev99["track_a_decision"] == ev99["track_b_decision"] == "SKIP"
+    assert "l0_or_ev99" in ev99["guardrail_audit"]["downgrades"]
+    assert ev99["overall"]["card_risk_line"] == ev99_note
+
+    backend_note = "需独立手写SQL/前端/后端代码"
+    backend = score(
+        response(decision="APPLY", watch_note=backend_note),
+        "要求计算机专业本科，具备3年以上后端开发经验。",
+    )
+    assert backend["track_a_decision"] == backend["track_b_decision"] == "SKIP"
+    assert "hard_backend_dev" in backend["guardrail_audit"]["downgrades"]
+    assert backend["overall"]["card_risk_line"] == backend_note
+
+    k8s_note = "要求独立运维K8s生产集群"
+    k8s = score(response(decision="STRONG_APPLY", watch_note=k8s_note), "要求独立运维 Kubernetes 生产集群。")
+    assert k8s["track_a_decision"] == k8s["track_b_decision"] == "SKIP"
+    assert "hard_backend_dev" in k8s["guardrail_audit"]["downgrades"]
+    assert k8s["overall"]["card_risk_line"] == k8s_note
 
 
 def test_markdown_fenced_json_parses_as_scored():
